@@ -1,0 +1,650 @@
+process.env.BOOKING_DB_PATH = ':memory:';
+process.env.MIN_ADVANCE_DAYS = '0';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const { PassThrough } = require('node:stream');
+const { readFileSync } = require('node:fs');
+const path = require('node:path');
+
+const { app } = require('../server');
+const bookings = require('../booking-store');
+
+function extractCaptchaCode(svg) {
+    return [...svg.matchAll(/<text[^>]*>([^<]+)<\/text>/g)].map(match => match[1]).join('');
+}
+
+function inject({ method = 'GET', url = '/', headers = {}, body = null, cookie = '', ip = '10.0.0.1' }) {
+    return new Promise((resolve, reject) => {
+        const socket = new PassThrough();
+        socket.remoteAddress = ip;
+        socket.writable = true;
+        socket.destroy = () => {};
+
+        const req = new http.IncomingMessage(socket);
+        req.method = method;
+        req.url = url;
+        req.headers = {};
+        for (const [key, value] of Object.entries(headers)) {
+            req.headers[key.toLowerCase()] = value;
+        }
+        if (cookie) req.headers.cookie = cookie;
+
+        let payloadBuffer = null;
+        if (Buffer.isBuffer(body)) {
+            payloadBuffer = body;
+        } else if (body !== null && body !== undefined) {
+            payloadBuffer = Buffer.from(JSON.stringify(body), 'utf8');
+            if (!req.headers['content-type']) {
+                req.headers['content-type'] = 'application/json';
+            }
+        }
+        if (payloadBuffer) {
+            req.headers['content-length'] = String(payloadBuffer.length);
+        }
+
+        const chunks = [];
+        const res = new http.ServerResponse(req);
+        res.assignSocket(socket);
+        const originalWrite = res.write.bind(res);
+        const originalEnd = res.end.bind(res);
+
+        // Capture body written after HTTP header block on the raw socket.
+        const rawChunks = [];
+        socket.on('data', chunk => rawChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+
+        res.write = (chunk, encoding, cb) => {
+            if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding));
+            return originalWrite(chunk, encoding, cb);
+        };
+        res.end = (chunk, encoding, cb) => {
+            if (chunk && typeof chunk !== 'function') {
+                chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding));
+            }
+            return originalEnd(chunk, encoding, cb);
+        };
+
+        res.on('finish', () => {
+            const rawBody = Buffer.concat(chunks).toString('utf8');
+            const respHeaders = res.getHeaders();
+            const setCookie = respHeaders['set-cookie'];
+            const firstCookie = Array.isArray(setCookie) ? setCookie[0] : setCookie;
+            const sessionCookie = firstCookie ? firstCookie.split(';')[0] : '';
+            let json = null;
+            if (rawBody) {
+                try {
+                    json = JSON.parse(rawBody);
+                } catch {
+                    json = null;
+                }
+            }
+            resolve({
+                status: res.statusCode,
+                headers: respHeaders,
+                text: rawBody,
+                json,
+                cookie: sessionCookie
+            });
+        });
+
+        res.on('error', reject);
+
+        app(req, res);
+
+        if (payloadBuffer) {
+            req.push(payloadBuffer);
+        }
+        req.push(null);
+    });
+}
+
+async function getSolvedCaptcha(ip = '10.0.0.1') {
+    const res = await inject({ method: 'GET', url: '/api/captcha', ip });
+    assert.equal(res.status, 200);
+    assert.ok(res.json.captchaId && res.json.svg.includes('<svg'));
+    return {
+        captchaId: res.json.captchaId,
+        captchaCode: extractCaptchaCode(res.json.svg)
+    };
+}
+
+async function login(username, password, ip = '10.0.0.2') {
+    const res = await inject({
+        method: 'POST',
+        url: '/api/session',
+        body: { username, password },
+        ip
+    });
+    return res;
+}
+
+test('1. Đăng ký tài khoản mới, đăng nhập, đặt lại mật khẩu và phân quyền RBAC', async () => {
+    const ip = '10.0.1.1';
+    const captcha1 = await getSolvedCaptcha(ip);
+
+    const regRes = await inject({
+        method: 'POST',
+        url: '/api/register',
+        ip,
+        body: {
+            username: 'sv_test01',
+            password: 'Password123',
+            fullName: 'Lê Minh Tuấn',
+            email: 'SV_TEST01@UEH.EDU.VN',
+            phone: '0909888777',
+            unit: 'Lớp K49-HTTT',
+            ...captcha1
+        }
+    });
+    assert.equal(regRes.status, 201);
+    assert.equal(regRes.json.user.username, 'sv_test01');
+    assert.equal(regRes.json.user.role, 'applicant');
+    assert.equal(regRes.json.user.email, 'sv_test01@ueh.edu.vn');
+
+    // Trùng username bị từ chối 409
+    const captchaDup = await getSolvedCaptcha(ip);
+    const dupRes = await inject({
+        method: 'POST',
+        url: '/api/register',
+        ip,
+        body: {
+            username: 'sv_test01',
+            password: 'Password123',
+            fullName: 'Người khác',
+            email: 'other@ueh.edu.vn',
+            ...captchaDup
+        }
+    });
+    assert.equal(dupRes.status, 409);
+
+    // Đăng nhập tài khoản mới và kiểm tra GET /api/session trả đủ hồ sơ
+    const loginRes = await login('sv_test01', 'Password123', ip);
+    assert.equal(loginRes.status, 200);
+    assert.ok(loginRes.cookie.startsWith('booking_session='));
+    const sessionRes = await inject({ method: 'GET', url: '/api/session', cookie: loginRes.cookie, ip });
+    assert.equal(sessionRes.status, 200);
+    assert.equal(sessionRes.json.fullName, 'Lê Minh Tuấn');
+    assert.equal(sessionRes.json.phone, '0909888777');
+
+    // Phân quyền RBAC: chưa đăng nhập -> 401; applicant gọi API quản lý -> 403
+    const unauthReviews = await inject({ method: 'GET', url: '/api/reviews', ip });
+    assert.equal(unauthReviews.status, 401);
+    const applicantReviews = await inject({ method: 'GET', url: '/api/reviews', cookie: loginRes.cookie, ip });
+    assert.equal(applicantReviews.status, 403);
+    const applicantRecords = await inject({ method: 'GET', url: '/api/booking-records', cookie: loginRes.cookie, ip });
+    assert.equal(applicantRecords.status, 403);
+
+    // Quên mật khẩu: đổi mật khẩu thật và thu hồi session cũ
+    const captchaReset = await getSolvedCaptcha(ip);
+    const resetRes = await inject({
+        method: 'POST',
+        url: '/api/forgot-password',
+        ip,
+        body: {
+            username: 'sv_test01',
+            email: 'sv_test01@ueh.edu.vn',
+            newPassword: 'NewPassword456',
+            ...captchaReset
+        }
+    });
+    assert.equal(resetRes.status, 200);
+
+    const oldSessionCheck = await inject({ method: 'GET', url: '/api/session', cookie: loginRes.cookie, ip });
+    assert.equal(oldSessionCheck.status, 401);
+
+    const oldPassLogin = await login('sv_test01', 'Password123', ip);
+    assert.equal(oldPassLogin.status, 401);
+
+    const newPassLogin = await login('sv_test01', 'NewPassword456', ip);
+    assert.equal(newPassLogin.status, 200);
+});
+
+test('2. Captcha SVG: chặn mã sai, chặn dùng lại mã (replay) và chấp nhận mã đúng', async () => {
+    const ip = '10.0.2.1';
+    const userLogin = await login('demo01', 'Demo3260!', ip);
+    assert.equal(userLogin.status, 200);
+
+    const optRes = await inject({ method: 'GET', url: '/api/booking-options', cookie: userLogin.cookie, ip });
+    const openFrame = optRes.json.frames.find(f => f.roomCode === 'D9-103' && f.slotCode === 'CA_SANG' && f.status === 'TRONG' && !f.expired);
+    assert.ok(openFrame);
+
+    const basePayload = {
+        fullName: 'Nguyễn Văn An',
+        phone: '0901234561',
+        email: 'demo01@ueh.edu.vn',
+        unit: 'Khoa CNTT',
+        purpose: 'Kiểm thử Captcha',
+        roomCode: openFrame.roomCode,
+        date: openFrame.date,
+        slotCode: openFrame.slotCode
+    };
+
+    const c1 = await getSolvedCaptcha(ip);
+    const wrongRes = await inject({
+        method: 'POST',
+        url: '/api/bookings',
+        cookie: userLogin.cookie,
+        ip,
+        body: { ...basePayload, captchaId: c1.captchaId, captchaCode: 'WRONG' }
+    });
+    assert.equal(wrongRes.status, 400);
+    assert.match(wrongRes.json.error, /Captcha/);
+
+    // Dùng lại captchaId cũ ngay cả khi truyền mã đúng -> vẫn bị chặn 400
+    const replayAfterFail = await inject({
+        method: 'POST',
+        url: '/api/bookings',
+        cookie: userLogin.cookie,
+        ip,
+        body: { ...basePayload, ...c1 }
+    });
+    assert.equal(replayAfterFail.status, 400);
+
+    // Dùng captcha mới hợp lệ -> thành công 201 và sinh mã tuần tự DK000101
+    const c2 = await getSolvedCaptcha(ip);
+    const okRes = await inject({
+        method: 'POST',
+        url: '/api/bookings',
+        cookie: userLogin.cookie,
+        ip,
+        body: { ...basePayload, ...c2 }
+    });
+    assert.equal(okRes.status, 201);
+    assert.equal(okRes.json.order.code, 'DK000101');
+    assert.equal(okRes.json.order.registrationType, 'MOT_PHONG');
+
+    // Dùng lại captchaId đã dùng thành công -> bị chặn 400
+    const replayAfterSuccess = await inject({
+        method: 'POST',
+        url: '/api/bookings',
+        cookie: userLogin.cookie,
+        ip,
+        body: { ...basePayload, ...c2 }
+    });
+    assert.equal(replayAfterSuccess.status, 400);
+});
+
+test('3. Quy tắc gửi đơn: chặn ca đã qua, khung cố định/không khả dụng, trùng bản thân & cảnh báo trùng người khác', async () => {
+    const ip = '10.0.3.1';
+    const user1 = await login('demo01', 'Demo3260!', ip);
+    const user2 = await login('demo02', 'Demo3260!', ip);
+
+    const optRes = await inject({ method: 'GET', url: '/api/booking-options', cookie: user1.cookie, ip });
+    const frames = optRes.json.frames;
+    const sangFrame = frames.find(f => f.roomCode === 'D9-103' && f.slotCode === 'CA_SANG' && f.status === 'TRONG' && !f.expired);
+    const fixedFrame = frames.find(f => f.roomCode === 'D9-103' && f.status === 'CO_LICH_CO_DINH');
+    const unavailFrame = frames.find(f => f.roomCode === 'D9-103' && f.status === 'KHONG_KHA_DUNG');
+    assert.ok(sangFrame && fixedFrame && unavailFrame);
+
+    const contact1 = {
+        fullName: 'Nguyễn Văn An',
+        phone: '0901234561',
+        email: 'demo01@ueh.edu.vn',
+        unit: 'Khoa CNTT',
+        purpose: 'Học bù'
+    };
+
+    // Chặn ca đã qua (ngày quá khứ)
+    const capPast = await getSolvedCaptcha(ip);
+    const pastRes = await inject({
+        method: 'POST',
+        url: '/api/bookings',
+        cookie: user1.cookie,
+        ip,
+        body: { ...contact1, roomCode: 'D9-103', date: '2020-01-01', slotCode: 'CA_SANG', ...capPast }
+    });
+    assert.equal(pastRes.status, 409);
+    assert.match(pastRes.json.error, /đã bắt đầu/);
+
+    // Chặn khung CO_LICH_CO_DINH
+    const capFixed = await getSolvedCaptcha(ip);
+    const fixedRes = await inject({
+        method: 'POST',
+        url: '/api/bookings',
+        cookie: user1.cookie,
+        ip,
+        body: { ...contact1, roomCode: fixedFrame.roomCode, date: fixedFrame.date, slotCode: fixedFrame.slotCode, ...capFixed }
+    });
+    assert.equal(fixedRes.status, 409);
+    assert.match(fixedRes.json.error, /lịch cố định/);
+
+    // Chặn khung KHONG_KHA_DUNG
+    const capUnavail = await getSolvedCaptcha(ip);
+    const unavailRes = await inject({
+        method: 'POST',
+        url: '/api/bookings',
+        cookie: user1.cookie,
+        ip,
+        body: { ...contact1, roomCode: unavailFrame.roomCode, date: unavailFrame.date, slotCode: unavailFrame.slotCode, ...capUnavail }
+    });
+    assert.equal(unavailRes.status, 409);
+    assert.match(unavailRes.json.error, /không khả dụng/);
+
+    // Chặn chính demo01 gửi trùng đơn CHO_DUYET (đã gửi DK000101 ở test 2)
+    const capSelfDup = await getSolvedCaptcha(ip);
+    const selfDupRes = await inject({
+        method: 'POST',
+        url: '/api/bookings',
+        cookie: user1.cookie,
+        ip,
+        body: { ...contact1, roomCode: sangFrame.roomCode, date: sangFrame.date, slotCode: sangFrame.slotCode, ...capSelfDup }
+    });
+    assert.equal(selfDupRes.status, 409);
+    assert.match(selfDupRes.json.error, /đã có đơn chờ duyệt/);
+
+    // Người dùng khác (demo02) gửi trùng khung CHO_DUYET -> vẫn cho gửi nhưng kèm cảnh báo
+    const capOther = await getSolvedCaptcha(ip);
+    const otherRes = await inject({
+        method: 'POST',
+        url: '/api/bookings',
+        cookie: user2.cookie,
+        ip,
+        body: {
+            fullName: 'Trần Thị Bình',
+            phone: '0901234562',
+            email: 'demo02@ueh.edu.vn',
+            unit: 'Lớp K48-KTPM',
+            purpose: 'Họp nhóm',
+            roomCode: sangFrame.roomCode,
+            date: sangFrame.date,
+            slotCode: sangFrame.slotCode,
+            ...capOther
+        }
+    });
+    assert.equal(otherRes.status, 201);
+    assert.equal(otherRes.json.order.code, 'DK000102');
+    assert.ok(otherRes.json.warning && otherRes.json.warning.includes('đang chờ duyệt'));
+});
+
+test('4. Xét duyệt, tự động từ chối đơn trùng, từ chối thủ công, tự hủy & hủy sau duyệt + Outbox 4 trạng thái', async () => {
+    const ip = '10.0.4.1';
+    const staff = await login('canbo_demo', 'CanBo3260!', ip);
+    const user1 = await login('demo01', 'Demo3260!', ip);
+    assert.equal(staff.status, 200);
+
+    // Từ chối thủ công không có lý do -> 400
+    const rejectNoReason = await inject({
+        method: 'PATCH',
+        url: '/api/reviews/DK000101',
+        cookie: staff.cookie,
+        ip,
+        body: { decision: 'reject', reason: '   ' }
+    });
+    assert.equal(rejectNoReason.status, 400);
+
+    // Duyệt DK000101 -> chuyển DA_DUYET và tự động từ chối DK000102 bởi HỆ THỐNG
+    const approveRes = await inject({
+        method: 'PATCH',
+        url: '/api/reviews/DK000101',
+        cookie: staff.cookie,
+        ip,
+        body: { decision: 'approve' }
+    });
+    assert.equal(approveRes.status, 200);
+    assert.equal(approveRes.json.order.status, 'DA_DUYET');
+    assert.equal(approveRes.json.rejectedConflicts, 1);
+
+    const rejectedDetail = await inject({
+        method: 'GET',
+        url: '/api/booking-records/DK000102',
+        cookie: staff.cookie,
+        ip
+    });
+    assert.equal(rejectedDetail.status, 200);
+    assert.equal(rejectedDetail.json.status, 'TU_CHOI');
+    assert.equal(rejectedDetail.json.reviewedBy, 'HỆ THỐNG');
+    assert.match(rejectedDetail.json.rejectionReason, /D9-103/);
+    assert.match(rejectedDetail.json.rejectionReason, /Ca sáng \(CA_SANG\)/);
+    assert.match(rejectedDetail.json.rejectionReason, /DK000101/);
+
+    // Kiểm tra trạng thái khung trên GET /api/rooms đã chuyển sang "Đã có lịch"
+    const approvedDate = approveRes.json.order.date;
+    const roomsRes = await inject({
+        method: 'GET',
+        url: `/api/rooms?date=${approvedDate}&slotCode=CA_SANG`,
+        ip
+    });
+    assert.equal(roomsRes.status, 200);
+    const d9103 = roomsRes.json.find(room => room.code === 'D9-103');
+    assert.equal(d9103.scheduleStatus, 'Đã có lịch');
+
+    // Tạo thêm đơn cho D9-104 CA_CHIEU để người dùng tự hủy (vai_tro_nguoi_huy = 'NGUOI_DANG_KY')
+    const optRes = await inject({ method: 'GET', url: '/api/booking-options', cookie: user1.cookie, ip });
+    const d9104Frame = optRes.json.frames.find(f => f.roomCode === 'D9-104' && f.slotCode === 'CA_CHIEU' && f.status === 'TRONG' && !f.expired);
+    assert.ok(d9104Frame);
+
+    const capSelf = await getSolvedCaptcha(ip);
+    const createSelfRes = await inject({
+        method: 'POST',
+        url: '/api/bookings',
+        cookie: user1.cookie,
+        ip,
+        body: {
+            fullName: 'Nguyễn Văn An',
+            phone: '0901234561',
+            email: 'demo01@ueh.edu.vn',
+            unit: 'Khoa CNTT',
+            purpose: 'Tự học nhóm',
+            roomCode: d9104Frame.roomCode,
+            date: d9104Frame.date,
+            slotCode: d9104Frame.slotCode,
+            ...capSelf
+        }
+    });
+    assert.equal(createSelfRes.status, 201);
+    const selfCode = createSelfRes.json.order.code;
+
+    const selfCancelRes = await inject({
+        method: 'PATCH',
+        url: `/api/bookings/${selfCode}/cancel`,
+        cookie: user1.cookie,
+        ip
+    });
+    assert.equal(selfCancelRes.status, 200);
+    assert.equal(selfCancelRes.json.status, 'DA_HUY');
+    assert.equal(selfCancelRes.json.cancelledByRole, 'NGUOI_DANG_KY');
+
+    // Cán bộ hủy đơn đã duyệt DK000101 -> vai_tro_nguoi_huy = 'QUAN_LY' và giữ nguyên vết duyệt cũ
+    const staffCancelRes = await inject({
+        method: 'PATCH',
+        url: '/api/booking-records/DK000101/cancel',
+        cookie: staff.cookie,
+        ip,
+        body: { reason: 'Bảo trì hệ thống điện đột xuất' }
+    });
+    assert.equal(staffCancelRes.status, 200);
+    assert.equal(staffCancelRes.json.order.status, 'DA_HUY');
+    assert.equal(staffCancelRes.json.order.cancelledByRole, 'QUAN_LY');
+    assert.equal(staffCancelRes.json.order.reviewedBy, 'canbo_demo');
+    assert.ok(staffCancelRes.json.order.reviewedAt);
+
+    // Kiểm tra Outbox ghi nhận đủ 4 trạng thái
+    const claimed = [];
+    let job;
+    while ((job = bookings.claimReviewEmail())) {
+        claimed.push(job);
+    }
+    const statuses = [...new Set(claimed.map(item => item.result))].sort();
+    assert.deepEqual(statuses, ['CHO_DUYET', 'DA_DUYET', 'DA_HUY', 'TU_CHOI']);
+});
+
+test('5. Nhập lịch phòng từ Excel hợp lệ và Atomic Rollback khi xung đột đơn DA_DUYET', async () => {
+    const ip = '10.0.5.1';
+    const staff = await login('canbo_demo', 'CanBo3260!', ip);
+    const user1 = await login('demo01', 'Demo3260!', ip);
+
+    // Nhập file mẫu templates/lich-phong-mau.xlsx qua POST /api/schedule-import
+    const templateBuffer = readFileSync(path.join(__dirname, '..', 'templates', 'lich-phong-mau.xlsx'));
+    const importRes = await inject({
+        method: 'POST',
+        url: '/api/schedule-import',
+        cookie: staff.cookie,
+        ip,
+        headers: { 'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+        body: templateBuffer
+    });
+    assert.equal(importRes.status, 200);
+    assert.ok(importRes.json.added + importRes.json.updated + importRes.json.unchanged >= 3);
+
+    // Tạo và duyệt 1 đơn trên D9-104 CA_CHIEU để kiểm tra chốt chặn atomic rollback
+    const optRes = await inject({ method: 'GET', url: '/api/booking-options', cookie: user1.cookie, ip });
+    const d9104Frame = optRes.json.frames.find(f => f.roomCode === 'D9-104' && f.slotCode === 'CA_CHIEU' && f.status === 'TRONG' && !f.expired);
+    assert.ok(d9104Frame);
+
+    const cap = await getSolvedCaptcha(ip);
+    const createRes = await inject({
+        method: 'POST',
+        url: '/api/bookings',
+        cookie: user1.cookie,
+        ip,
+        body: {
+            fullName: 'Nguyễn Văn An',
+            phone: '0901234561',
+            email: 'demo01@ueh.edu.vn',
+            unit: 'Khoa CNTT',
+            purpose: 'Kiểm thử rollback Excel',
+            roomCode: d9104Frame.roomCode,
+            date: d9104Frame.date,
+            slotCode: d9104Frame.slotCode,
+            ...cap
+        }
+    });
+    assert.equal(createRes.status, 201);
+    const approvedCode = createRes.json.order.code;
+
+    const appRes = await inject({
+        method: 'PATCH',
+        url: `/api/reviews/${approvedCode}`,
+        cookie: staff.cookie,
+        ip,
+        body: { decision: 'approve' }
+    });
+    assert.equal(appRes.status, 200);
+
+    // Gọi importSchedule gồm 1 dòng mới hợp lệ (2027-01-15) và 1 dòng xung đột đơn DA_DUYET
+    const rollbackDate = '2027-01-15';
+    const batchResult = bookings.importSchedule([
+        { sheet: 'LichPhong', row: 2, roomCode: 'D9-103', date: rollbackDate, slotCode: 'CA_SANG', status: 'TRONG', note: 'Dòng hợp lệ phải bị rollback' },
+        { sheet: 'LichPhong', row: 3, roomCode: d9104Frame.roomCode, date: d9104Frame.date, slotCode: d9104Frame.slotCode, status: 'CO_LICH_CO_DINH', note: 'Xung đột đơn đã duyệt' }
+    ], []);
+
+    assert.equal(batchResult.hasConflict, true);
+    assert.ok(batchResult.errors.some(err => err.message.includes(approvedCode)));
+
+    // Xác nhận dòng hợp lệ ở dòng 2 KHÔNG bị ghi vào SQLite (atomic rollback 100%)
+    const framesOnRollbackDate = bookings.scheduleFrames.all(rollbackDate);
+    assert.equal(framesOnRollbackDate.length, 0);
+});
+
+test('6. Hai cán bộ (canbo_demo và canbo02) duyệt đồng thời: chỉ tối đa 1 đơn được cấp khung', async () => {
+    const ip = '10.0.6.1';
+    const [staff1, staff2, user1, user2] = await Promise.all([
+        login('canbo_demo', 'CanBo3260!', ip),
+        login('canbo02', 'CanBo3260!', ip),
+        login('demo01', 'Demo3260!', ip),
+        login('demo02', 'Demo3260!', ip)
+    ]);
+    assert.equal(staff1.status, 200);
+    assert.equal(staff2.status, 200);
+    assert.equal(staff2.json.role, 'staff');
+    assert.equal(staff2.json.fullName, 'Chuyên viên Phòng KHĐT-KT 02');
+
+    // Chọn một khung TRONG chưa có đơn đã duyệt (D9-103 ngày kia CA_SANG)
+    const optRes = await inject({ method: 'GET', url: '/api/booking-options', cookie: user1.cookie, ip });
+    const targetFrame = optRes.json.frames.find(
+        f => f.roomCode === 'D9-103' && f.slotCode === 'CA_SANG' && f.status === 'TRONG' && !f.reserved && !f.expired
+    );
+    assert.ok(targetFrame, 'Phải có khung D9-103 CA_SANG đang trống');
+
+    const cap1 = await getSolvedCaptcha(ip);
+    const ord1Res = await inject({
+        method: 'POST',
+        url: '/api/bookings',
+        cookie: user1.cookie,
+        ip,
+        body: {
+            fullName: 'Nguyễn Văn An',
+            phone: '0901234561',
+            email: 'demo01@ueh.edu.vn',
+            unit: 'Khoa CNTT',
+            purpose: 'Kiểm thử duyệt đồng thời 1',
+            roomCode: targetFrame.roomCode,
+            date: targetFrame.date,
+            slotCode: targetFrame.slotCode,
+            ...cap1
+        }
+    });
+    assert.equal(ord1Res.status, 201);
+    const code1 = ord1Res.json.order.code;
+
+    const cap2 = await getSolvedCaptcha(ip);
+    const ord2Res = await inject({
+        method: 'POST',
+        url: '/api/bookings',
+        cookie: user2.cookie,
+        ip,
+        body: {
+            fullName: 'Trần Thị Bình',
+            phone: '0901234562',
+            email: 'demo02@ueh.edu.vn',
+            unit: 'Lớp K48-KTPM',
+            purpose: 'Kiểm thử duyệt đồng thời 2',
+            roomCode: targetFrame.roomCode,
+            date: targetFrame.date,
+            slotCode: targetFrame.slotCode,
+            ...cap2
+        }
+    });
+    assert.equal(ord2Res.status, 201);
+    const code2 = ord2Res.json.order.code;
+
+    // Hai cán bộ bắn đồng thời 2 yêu cầu duyệt 2 đơn tranh chấp cùng khung giờ
+    const [resStaff1, resStaff2] = await Promise.all([
+        inject({
+            method: 'PATCH',
+            url: `/api/reviews/${code1}`,
+            cookie: staff1.cookie,
+            ip,
+            body: { decision: 'approve' }
+        }),
+        inject({
+            method: 'PATCH',
+            url: `/api/reviews/${code2}`,
+            cookie: staff2.cookie,
+            ip,
+            body: { decision: 'approve' }
+        })
+    ]);
+
+    const responseStatuses = [resStaff1.status, resStaff2.status].sort((a, b) => a - b);
+    assert.deepEqual(responseStatuses, [200, 409]);
+
+    // Kiểm tra trạng thái cuối cùng trong CSDL: đúng 1 đơn DA_DUYET, 1 đơn TU_CHOI bởi HỆ THỐNG
+    const [rec1, rec2] = await Promise.all([
+        inject({ method: 'GET', url: `/api/booking-records/${code1}`, cookie: staff1.cookie, ip }),
+        inject({ method: 'GET', url: `/api/booking-records/${code2}`, cookie: staff2.cookie, ip })
+    ]);
+    assert.equal(rec1.status, 200);
+    assert.equal(rec2.status, 200);
+
+    const records = [rec1.json, rec2.json];
+    const approvedList = records.filter(r => r.status === 'DA_DUYET');
+    const rejectedList = records.filter(r => r.status === 'TU_CHOI');
+    assert.equal(approvedList.length, 1);
+    assert.equal(rejectedList.length, 1);
+    assert.ok(['canbo_demo', 'canbo02'].includes(approvedList[0].reviewedBy));
+    assert.equal(rejectedList[0].reviewedBy, 'HỆ THỐNG');
+    assert.equal(rejectedList[0].approvedOrderCode, approvedList[0].code);
+
+    // Kiểm tra REVIEW_EMAIL_OUTBOX có đủ thông báo cho cả đơn được duyệt và đơn bị từ chối
+    const queued = [];
+    let job;
+    while ((job = bookings.claimReviewEmail())) {
+        queued.push(job);
+    }
+    const approvedMail = queued.find(j => j.orderCode === approvedList[0].code && j.result === 'DA_DUYET');
+    const rejectedMail = queued.find(j => j.orderCode === rejectedList[0].code && j.result === 'TU_CHOI');
+    assert.ok(approvedMail, 'Outbox phải có email DA_DUYET cho đơn thắng cuộc');
+    assert.ok(rejectedMail, 'Outbox phải có email TU_CHOI cho đơn bị tự động từ chối');
+});

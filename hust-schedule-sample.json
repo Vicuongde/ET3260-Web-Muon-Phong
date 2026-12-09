@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "timeZone": "Asia/Ho_Chi_Minh",
+  "source": {
+    "name": "Trạm Bách Khoa",
+    "url": "https://tradabachkhoa.net/#p-d9-103",
+    "buildingViewUrl": "https://tradabachkhoa.net/#theo-toa",
+    "description": "Lịch tham khảo dùng để kiểm thử tra cứu. Khoảng giờ học lấy từ lịch tuần của phòng, giờ kết thúc ca thi lấy từ bảng Theo tòa.",
+    "observedOn": "2026-11-28",
+    "timetableEdition": "2026-09-11",
+    "examScheduleEdition": "2026-11-06"
+  },
+  "roomDays": [
+    {
+      "roomCode": "D9-103",
+      "date": "2026-11-27",
+      "windowStart": "06:45",
+      "windowEnd": "21:30",
+      "events": [
+        {
+          "type": "class",
+          "start": "06:45",
+          "end": "09:10"
+        },
+        {
+          "type": "class",
+          "start": "09:20",
+          "end": "11:45"
+        },
+        {
+          "type": "class",
+          "start": "14:10",
+          "end": "15:50"
+        }
+      ]
+    },
+    {
+      "roomCode": "D9-103",
+      "date": "2026-11-28",
+      "windowStart": "06:45",
+      "windowEnd": "21:30",
+      "events": [
+        {
+          "type": "exam",
+          "start": "07:00",
+          "end": "09:30"
+        },
+        {
+          "type": "exam",
+          "start": "09:30",
+          "end": "12:00"
+        }
+      ]
+    }
+  ]
+}

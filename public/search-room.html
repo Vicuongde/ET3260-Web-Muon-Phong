@@ -1,0 +1,109 @@
+
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tra cứu phòng - Hệ thống mượn phòng học</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+
+<body class="search-page">
+
+    <!-- THANH MENU -->
+    <nav class="navbar">
+
+        <div class="logo">
+            <span class="logo-title">Đồ án</span>
+            <span class="logo-subtitle">Mượn phòng</span>
+        </div>
+
+        <div class="menu">
+            <a href="index.html">Trang chủ</a>
+            <a href="search-room.html">Tra cứu phòng</a>
+            <a href="/booking.html">Đăng ký phòng</a>
+            <a href="/booking.html#my-requests">Đơn của tôi</a>
+            <a href="login.html">Đăng nhập</a>
+        </div>
+
+    </nav>
+
+    <!-- NỘI DUNG -->
+    <main class="search-content">
+
+        <h1>Tra cứu phòng</h1>
+        <p class="search-demo-note">Dữ liệu demo từ HUST. Danh mục phòng và lịch mẫu dùng để minh họa chức năng của đồ án.</p>
+
+        <form id="room-search" class="search-box" novalidate>
+            <div class="search-field">
+                <label for="building">Tòa</label>
+                <select id="building" name="building">
+                    <option value="">Tất cả tòa</option>
+                </select>
+            </div>
+
+            <div class="search-field">
+                <label for="floor">Tầng</label>
+                <select id="floor" name="floor">
+                    <option value="">Tất cả tầng</option>
+                </select>
+            </div>
+
+            <div class="search-field">
+                <label for="room-code">Mã phòng</label>
+                <input id="room-code" name="code" type="search" placeholder="Ví dụ D9-103">
+            </div>
+
+            <div class="search-field">
+                <label for="date">Ngày</label>
+                <input id="date" name="date" type="date" min="0001-01-01" max="9999-12-31">
+            </div>
+
+            <div class="search-field">
+                <label for="search-slot">Ca sử dụng</label>
+                <select id="search-slot" name="slotCode">
+                    <option value="">Theo giờ nhập</option>
+                </select>
+            </div>
+
+            <div class="search-field">
+                <label for="start-time">Giờ bắt đầu</label>
+                <input id="start-time" name="start" type="time">
+            </div>
+
+            <div class="search-field">
+                <label for="end-time">Giờ kết thúc</label>
+                <input id="end-time" name="end" type="time">
+            </div>
+
+            <div class="search-actions">
+                <button type="button" id="clear-time" disabled>Xóa ngày và giờ</button>
+                <button type="submit" class="search-button" disabled>Tra cứu phòng</button>
+            </div>
+        </form>
+
+        <p id="room-status" class="room-legend" role="status">Đang tải danh mục phòng HUST…</p>
+
+        <section class="room-table" hidden>
+            <table>
+                <thead>
+                    <tr>
+                        <th scope="col">STT</th>
+                        <th scope="col">Mã phòng</th>
+                        <th scope="col">Tòa</th>
+                        <th scope="col">Tầng</th>
+                        <th scope="col">Tình trạng lịch</th>
+                        <th scope="col">Sức chứa</th>
+                        <th scope="col">Loại phòng</th>
+                    </tr>
+                </thead>
+                <tbody id="room-results"></tbody>
+            </table>
+        </section>
+
+    </main>
+
+    <script src="search-room.js" defer></script>
+
+</body>
+</html>

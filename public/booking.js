@@ -1,0 +1,408 @@
+const form = document.getElementById('booking-form');
+const access = document.getElementById('booking-access');
+const dashboard = document.getElementById('booking-dashboard');
+const loginLink = document.getElementById('booking-login');
+const frameList = document.getElementById('frame-list');
+const frameStatus = document.getElementById('frame-status');
+const history = document.getElementById('booking-history');
+const historyTable = document.getElementById('history-table');
+const historyStatus = document.getElementById('history-status');
+const orderDetail = document.getElementById('order-detail');
+const orderDetailStatus = document.getElementById('order-detail-status');
+const orderDetailFields = document.getElementById('order-detail-fields');
+const orderDetailClose = document.getElementById('order-detail-close');
+const captchaImage = document.getElementById('captcha-image');
+const captchaRefresh = document.getElementById('captcha-refresh');
+const captchaIdInput = document.getElementById('captcha-id');
+const captchaCodeInput = document.getElementById('captcha-code');
+const submissionStatus = document.getElementById('submission-status');
+const submitButton = form.querySelector('button[type="submit"]');
+const frameFields = ['roomCode', 'date', 'slotCode'];
+const frameLabels = { TRONG: 'Trống (TRONG)', CO_LICH_CO_DINH: 'Có lịch cố định', KHONG_KHA_DUNG: 'Không khả dụng' };
+const orderLabels = { CHO_DUYET: 'Chờ duyệt', DA_DUYET: 'Đã duyệt', DA_HUY: 'Đã hủy', TU_CHOI: 'Từ chối' };
+const cancelRoleLabels = {
+    NGUOI_DANG_KY: 'Người đăng ký',
+    QUAN_LY: 'Cán bộ quản lý (Phòng KHĐT-KT)'
+};
+const registrationTypeLabels = {
+    MOT_PHONG: 'Một phòng',
+    NHIEU_PHONG: 'Nhiều phòng'
+};
+const timeFormat = new Intl.DateTimeFormat('vi-VN', {
+    timeZone: 'Asia/Ho_Chi_Minh', dateStyle: 'short', timeStyle: 'short'
+});
+let options;
+let activeDetailCode = null;
+let detailAbortController;
+
+const displayDate = date => date.split('-').reverse().join('/');
+const displaySlot = (name, start, end) => `${name} (${start}–${end})`;
+
+function showLogin() {
+    const next = location.hash === '#my-requests' ? '?next=orders' : '';
+    access.textContent = 'Bạn cần đăng nhập để gửi hoặc xem đơn.';
+    dashboard.hidden = true;
+    loginLink.href = '/login.html' + next;
+    loginLink.hidden = false;
+}
+
+async function api(path, config) {
+    const response = await fetch(path, config);
+    if (response.status === 401) showLogin();
+    if (response.status === 204) return null;
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Không xử lý được yêu cầu.');
+    return data;
+}
+
+function addCells(row, values) {
+    for (const value of values) row.insertCell().textContent = value;
+}
+
+function frameLabel(frame) {
+    return frame.reserved ? 'Đã có đơn được duyệt' : frameLabels[frame.status];
+}
+
+function updateFrameStatus() {
+    const selected = frameFields.map(field => form.elements[field].value.trim());
+    if (selected.some(value => !value)) {
+        frameStatus.textContent = 'Chọn phòng, ngày và ca để kiểm tra lịch nền.';
+        return;
+    }
+    const frame = options.frames.find(item => frameFields.every((field, index) => item[field] === selected[index]));
+    if (!frame) {
+        frameStatus.textContent = `Khung phòng, ngày và ca này chưa mở (đang chọn ${selected[0]} · ${displayDate(selected[1])}).`;
+        return;
+    }
+    if (frame.expired) {
+        frameStatus.textContent = `Lịch nền: ${frameLabel(frame)} (Ca sử dụng đã bắt đầu, không thể đăng ký).`;
+        return;
+    }
+    if (frame.tooSoon && options.minAdvanceDays > 0) {
+        frameStatus.textContent = `Lịch nền: ${frameLabel(frame)}. Yêu cầu đăng ký phòng trực tuyến phải gửi trước ít nhất ${options.minAdvanceDays} ngày làm việc.`;
+        return;
+    }
+    const label = `Lịch nền: ${frameLabel(frame)}.`;
+    frameStatus.textContent = frame.warning ? `${label} ${frame.warning}` : label;
+}
+
+function selectFrame(frame) {
+    form.elements.roomCode.value = frame.roomCode;
+    form.elements.date.value = frame.date;
+    form.elements.slotCode.value = frame.slotCode;
+    updateFrameStatus();
+    form.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function renderFrames() {
+    const slotsByCode = new Map(options.slots.map(slot => [slot.code, slot]));
+    frameList.replaceChildren();
+    for (const frame of options.frames) {
+        const slot = slotsByCode.get(frame.slotCode);
+        const label = frame.expired ? `${frameLabel(frame)} (Đã quá giờ)` : frameLabel(frame);
+        const row = frameList.insertRow();
+        addCells(row, [
+            frame.roomCode, displayDate(frame.date), displaySlot(slot.name, slot.startTime, slot.endTime),
+            frame.warning ? `${label}. ${frame.warning}` : label
+        ]);
+        const pickCell = row.insertCell();
+        if (frame.status === 'TRONG' && !frame.reserved && !frame.expired) {
+            const pickButton = document.createElement('button');
+            pickButton.type = 'button';
+            pickButton.textContent = 'Chọn khung';
+            pickButton.addEventListener('click', () => selectFrame(frame));
+            pickCell.append(pickButton);
+        } else {
+            pickCell.textContent = '—';
+        }
+    }
+    updateFrameStatus();
+}
+
+function closeOrderDetail() {
+    detailAbortController?.abort();
+    activeDetailCode = null;
+    orderDetailFields.replaceChildren();
+    orderDetailFields.hidden = true;
+    orderDetailStatus.textContent = '';
+    orderDetail.hidden = true;
+}
+
+async function loadCaptcha() {
+    captchaIdInput.value = '';
+    captchaCodeInput.value = '';
+    captchaImage.replaceChildren();
+    try {
+        const { captchaId, svg } = await api('/api/captcha');
+        captchaIdInput.value = captchaId;
+        const img = document.createElement('img');
+        img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+        img.alt = 'Mã bảo vệ Captcha';
+        img.width = 180;
+        img.height = 54;
+        captchaImage.append(img);
+    } catch {
+        captchaImage.textContent = 'Không tải được mã bảo vệ.';
+    }
+}
+
+function renderOrderDetail(order) {
+    orderDetailFields.replaceChildren();
+    const rows = [
+        ['Mã đơn', order.code],
+        ['Loại đăng ký', registrationTypeLabels[order.registrationType] ?? order.registrationType ?? 'Một phòng'],
+        ['Trạng thái', orderLabels[order.status] ?? order.status],
+        ['Họ tên', order.fullName],
+        ['Số điện thoại', order.phone],
+        ['Email', order.email],
+        ['Đơn vị hoặc lớp', order.unit],
+        ['Phòng', order.roomCode],
+        ['Ngày sử dụng', displayDate(order.date)],
+        ['Ca sử dụng', displaySlot(order.slotName, order.startTime, order.endTime)],
+        ['Mục đích sử dụng', order.purpose],
+        ['Thời điểm gửi', timeFormat.format(new Date(order.submittedAt))]
+    ];
+
+    if (order.reviewedBy || order.reviewedAt) {
+        const isCancelledAfterApprove = order.status === 'DA_HUY';
+        rows.push([
+            isCancelledAfterApprove ? 'Người duyệt trước đó' : 'Người xử lý',
+            order.reviewedBy ?? '—'
+        ]);
+        if (order.reviewedAt) {
+            rows.push([
+                isCancelledAfterApprove ? 'Thời điểm duyệt trước đó' : 'Thời điểm xử lý',
+                timeFormat.format(new Date(order.reviewedAt))
+            ]);
+        }
+    }
+    if (order.rejectionReason) {
+        rows.push(['Lý do từ chối', order.rejectionReason]);
+    }
+    if (order.approvedOrderCode) {
+        rows.push(['Mã đơn được cấp phòng', order.approvedOrderCode]);
+    }
+    if (order.cancelledBy || order.cancelledAt) {
+        rows.push(['Người hủy', order.cancelledBy ?? '—']);
+        if (order.cancelledByRole) {
+            rows.push(['Vai trò người hủy', cancelRoleLabels[order.cancelledByRole] ?? order.cancelledByRole]);
+        }
+        if (order.cancelledAt) {
+            rows.push(['Thời điểm hủy', timeFormat.format(new Date(order.cancelledAt))]);
+        }
+    }
+    if (order.cancellationReason) {
+        rows.push(['Lý do hủy', order.cancellationReason]);
+    }
+
+    for (const [label, value] of rows) {
+        const term = document.createElement('dt');
+        term.textContent = label;
+        const desc = document.createElement('dd');
+        desc.textContent = value;
+        orderDetailFields.append(term, desc);
+    }
+    orderDetailFields.hidden = false;
+}
+
+async function openOrderDetail(code) {
+    detailAbortController?.abort();
+    const controller = new AbortController();
+    detailAbortController = controller;
+    activeDetailCode = code;
+    orderDetailFields.replaceChildren();
+    orderDetailFields.hidden = true;
+    orderDetailStatus.textContent = 'Đang tải chi tiết đơn…';
+    orderDetail.hidden = false;
+    orderDetail.scrollIntoView();
+
+    try {
+        const order = await api(`/api/bookings/${encodeURIComponent(code)}`, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        renderOrderDetail(order);
+        orderDetailStatus.textContent = '';
+    } catch (error) {
+        if (!controller.signal.aborted) {
+            orderDetailStatus.textContent = error.message;
+        }
+    }
+}
+
+function renderHistory(orders) {
+    history.replaceChildren();
+    historyTable.hidden = orders.length === 0;
+    historyStatus.textContent = orders.length ? '' : 'Bạn chưa có đơn.';
+    for (const order of orders) {
+        const row = history.insertRow();
+        addCells(row, [
+            order.code, `${order.roomCode} · ${displayDate(order.date)} · ${displaySlot(order.slotName, order.startTime, order.endTime)}`,
+            orderLabels[order.status] ?? order.status
+        ]);
+
+        if (order.rejectionReason) {
+            const reason = document.createElement('p');
+            reason.className = 'booking-history-note';
+            reason.textContent = `Lý do từ chối: ${order.rejectionReason}`;
+            row.cells[2].append(reason);
+        }
+        if (order.status === 'DA_HUY' && order.cancellationReason) {
+            const reason = document.createElement('p');
+            reason.className = 'booking-history-note';
+            reason.textContent = `Lý do hủy: ${order.cancellationReason}`;
+            row.cells[2].append(reason);
+        }
+
+        const action = row.insertCell();
+        const buttons = document.createElement('div');
+        buttons.className = 'booking-row-actions';
+
+        const detailButton = document.createElement('button');
+        detailButton.type = 'button';
+        detailButton.textContent = 'Xem chi tiết';
+        detailButton.addEventListener('click', () => openOrderDetail(order.code));
+        buttons.append(detailButton);
+
+        if (order.status === 'CHO_DUYET') {
+            const cancelButton = document.createElement('button');
+            cancelButton.type = 'button';
+            cancelButton.textContent = 'Hủy đơn';
+            cancelButton.addEventListener('click', () => cancelOrder(order, cancelButton));
+            buttons.append(cancelButton);
+        }
+        action.append(buttons);
+
+        if (order.reviewedAt) {
+            const reviewNote = document.createElement('p');
+            reviewNote.className = 'booking-history-note';
+            reviewNote.textContent = order.status === 'DA_HUY'
+                ? `Đã duyệt trước đó bởi ${order.reviewedBy} lúc ${timeFormat.format(new Date(order.reviewedAt))}`
+                : `${order.reviewedBy} xử lý lúc ${timeFormat.format(new Date(order.reviewedAt))}`;
+            action.append(reviewNote);
+        }
+        if (order.cancelledAt) {
+            const cancelNote = document.createElement('p');
+            cancelNote.className = 'booking-history-note';
+            const roleText = order.cancelledByRole ? ` (${cancelRoleLabels[order.cancelledByRole] ?? order.cancelledByRole})` : '';
+            cancelNote.textContent = `${order.cancelledBy}${roleText} hủy lúc ${timeFormat.format(new Date(order.cancelledAt))}`;
+            action.append(cancelNote);
+        }
+    }
+}
+
+function syncRoomOptions() {
+    const roomSelect = form.elements.roomCode;
+    const previous = roomSelect.value;
+    roomSelect.replaceChildren(new Option('Chọn phòng', ''));
+    for (const room of options.rooms) {
+        const type = room.roomType ?? 'Chưa có dữ liệu loại phòng';
+        const capacity = room.capacity === null ? 'Chưa có dữ liệu sức chứa' : `${room.capacity} người`;
+        const label = `${room.code} · ${type} · ${capacity}`;
+        roomSelect.add(new Option(room.demo ? `${label} (minh họa)` : label, room.code));
+    }
+    if (previous && options.rooms.some(room => room.code === previous)) {
+        roomSelect.value = previous;
+    }
+}
+
+async function refresh() {
+    try {
+        const [nextOptions, orders] = await Promise.all([api('/api/booking-options'), api('/api/bookings')]);
+        options = nextOptions;
+        syncRoomOptions();
+        renderFrames();
+        renderHistory(orders);
+    } catch {
+        historyStatus.textContent = 'Không tải được dữ liệu mới. Vui lòng tải lại trang.';
+    }
+}
+
+async function cancelOrder(order, button) {
+    if (!window.confirm(`Hủy đơn ${order.code}?`)) return;
+    button.disabled = true;
+    try {
+        await api(`/api/bookings/${encodeURIComponent(order.code)}/cancel`, { method: 'PATCH' });
+        await refresh();
+        if (activeDetailCode === order.code) {
+            await openOrderDetail(order.code);
+        }
+    } catch (error) {
+        historyStatus.textContent = error.message;
+        button.disabled = false;
+    }
+}
+
+const handleFrameFieldChange = event => {
+    if (frameFields.includes(event.target.name)) updateFrameStatus();
+};
+form.addEventListener('change', handleFrameFieldChange);
+form.addEventListener('input', handleFrameFieldChange);
+
+form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (submitButton.disabled) return;
+    submitButton.disabled = true;
+    submissionStatus.textContent = '';
+    try {
+        const { order, warning } = await api('/api/bookings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(Object.fromEntries(new FormData(form)))
+        });
+        const message = `Đã gửi yêu cầu đăng ký thành công. Yêu cầu đang chờ xét duyệt. Mã đơn: ${order.code}.`;
+        submissionStatus.textContent = warning ? `${message} ${warning}` : message;
+        await refresh();
+    } catch (error) {
+        submissionStatus.textContent = error.message;
+    } finally {
+        await loadCaptcha();
+        submitButton.disabled = false;
+    }
+});
+
+captchaRefresh.addEventListener('click', loadCaptcha);
+orderDetailClose.addEventListener('click', closeOrderDetail);
+
+document.getElementById('booking-logout').addEventListener('click', async () => {
+    try {
+        await api('/api/session', { method: 'DELETE' });
+        form.reset();
+        history.replaceChildren();
+        closeOrderDetail();
+        submissionStatus.textContent = '';
+        showLogin();
+    } catch {
+        submissionStatus.textContent = 'Không đăng xuất được. Vui lòng thử lại.';
+    }
+});
+
+async function initialize() {
+    try {
+        const profile = await api('/api/session');
+        const [bookingOptions, orders] = await Promise.all([api('/api/booking-options'), api('/api/bookings')]);
+        options = bookingOptions;
+        document.getElementById('booking-user').textContent = `Đang dùng tài khoản ${profile.username}`;
+        if (profile.fullName && !form.elements.fullName.value) form.elements.fullName.value = profile.fullName;
+        if (profile.phone && !form.elements.phone.value) form.elements.phone.value = profile.phone;
+        if (profile.email && !form.elements.email.value) form.elements.email.value = profile.email;
+        if (profile.unit && !form.elements.unit.value) form.elements.unit.value = profile.unit;
+
+        syncRoomOptions();
+        const slotSelect = form.elements.slotCode;
+        slotSelect.replaceChildren(new Option('Chọn ca', ''));
+        for (const slot of options.slots) {
+            slotSelect.add(new Option(displaySlot(slot.name, slot.startTime, slot.endTime), slot.code));
+        }
+        const firstBookable = options.frames.find(frame => frame.status === 'TRONG' && !frame.reserved && !frame.expired);
+        form.elements.date.value = firstBookable?.date ?? options.frames[0]?.date ?? '';
+        access.textContent = '';
+        dashboard.hidden = false;
+        renderFrames();
+        renderHistory(orders);
+        await loadCaptcha();
+        if (location.hash === '#my-requests') document.getElementById('my-requests').scrollIntoView();
+    } catch (error) {
+        if (loginLink.hidden) access.textContent = error.message;
+    }
+}
+
+initialize();

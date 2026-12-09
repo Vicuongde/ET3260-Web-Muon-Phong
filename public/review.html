@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Xét duyệt yêu cầu sử dụng phòng</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="review.js" defer></script>
+</head>
+<body class="search-page">
+    <nav class="navbar">
+        <div class="logo"><span class="logo-title">Đồ án</span><span class="logo-subtitle">Mượn phòng</span></div>
+        <div class="menu">
+            <a href="/">Trang chủ</a>
+            <a href="/search-room.html">Tra cứu phòng</a>
+            <a href="/review.html" aria-current="page">Xét duyệt</a>
+        </div>
+    </nav>
+
+    <main class="search-content booking-content">
+        <h1>Xét duyệt yêu cầu sử dụng phòng</h1>
+        <p id="review-access" class="booking-message" role="status">Đang kiểm tra quyền cán bộ…</p>
+        <a id="review-login" href="/login.html" hidden>Đăng nhập bằng tài khoản cán bộ</a>
+
+        <div id="review-dashboard" hidden>
+            <div class="booking-account">
+                <span id="review-user"></span>
+                <a href="/schedule-import.html">Nhập lịch phòng</a>
+                <a href="/booking-records.html">Tra cứu hồ sơ</a>
+                <button type="button" id="review-logout">Đăng xuất</button>
+            </div>
+            <p id="review-feedback" class="booking-message" role="status"></p>
+
+            <section class="booking-section">
+                <h2>Đơn chờ duyệt</h2>
+                <p id="review-empty" hidden>Không có đơn chờ duyệt.</p>
+                <div class="room-table" id="review-table" hidden>
+                    <table>
+                        <thead>
+                            <tr><th scope="col">Mã đơn</th><th scope="col">Người đăng ký</th><th scope="col">Phòng và ca</th><th scope="col">Thao tác</th></tr>
+                        </thead>
+                        <tbody id="review-queue"></tbody>
+                    </table>
+                </div>
+            </section>
+
+            <section class="booking-section" id="review-detail" hidden>
+                <h2>Chi tiết đơn</h2>
+                <dl class="review-details" id="review-fields"></dl>
+                <h3>Các đơn chờ khác trùng khung</h3>
+                <p id="review-no-conflicts" hidden>Không có đơn chờ khác trùng khung.</p>
+                <ul class="review-conflicts" id="review-conflicts"></ul>
+
+                <form class="search-box booking-section" id="review-form" novalidate>
+                    <div class="search-field booking-purpose booking-full-width">
+                        <label for="review-reason">Lý do từ chối (bắt buộc khi từ chối)</label>
+                        <textarea id="review-reason" rows="3" maxlength="500"></textarea>
+                    </div>
+                    <div class="search-actions">
+                        <button type="submit" value="reject">Từ chối</button>
+                        <button type="submit" value="approve" class="search-button">Duyệt</button>
+                    </div>
+                    <p id="review-form-status" class="booking-full-width" role="status"></p>
+                </form>
+            </section>
+
+            <section class="booking-section" id="room-schedule-section">
+                <h2>Kiểm tra tình trạng phòng theo ngày và ca</h2>
+                <form id="staff-schedule-form" class="search-box" novalidate>
+                    <div class="search-field">
+                        <label for="staff-schedule-date">Ngày sử dụng</label>
+                        <input id="staff-schedule-date" name="date" type="date" min="0001-01-01" max="9999-12-31">
+                    </div>
+                    <div class="search-field">
+                        <label for="staff-schedule-slot">Ca sử dụng</label>
+                        <select id="staff-schedule-slot" name="slotCode">
+                            <option value="">Tất cả ca</option>
+                        </select>
+                    </div>
+                    <div class="search-field">
+                        <label for="staff-schedule-room">Mã phòng</label>
+                        <input id="staff-schedule-room" name="roomCode" type="search" placeholder="Ví dụ D9-103">
+                    </div>
+                    <div class="search-actions">
+                        <button type="button" id="staff-schedule-reset">Xem tất cả từ hôm nay</button>
+                        <button type="submit" class="search-button">Tra cứu tình trạng</button>
+                    </div>
+                </form>
+                <p id="staff-schedule-status" class="booking-message" role="status"></p>
+                <div class="room-table" id="staff-schedule-table" hidden>
+                    <table>
+                        <thead>
+                            <tr>
+                                <th scope="col">Phòng</th>
+                                <th scope="col">Ngày</th>
+                                <th scope="col">Ca</th>
+                                <th scope="col">Lịch nền</th>
+                                <th scope="col">Trạng thái hiện tại</th>
+                                <th scope="col">Lịch đã duyệt</th>
+                                <th scope="col">Yêu cầu đang chờ</th>
+                            </tr>
+                        </thead>
+                        <tbody id="staff-schedule-list"></tbody>
+                    </table>
+                </div>
+            </section>
+        </div>
+    </main>
+</body>
+</html>

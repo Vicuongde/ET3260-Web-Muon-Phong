@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Đăng ký phòng và đơn của tôi</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="booking.js" defer></script>
+</head>
+<body class="search-page">
+    <nav class="navbar">
+        <div class="logo">
+            <span class="logo-title">Đồ án</span>
+            <span class="logo-subtitle">Mượn phòng</span>
+        </div>
+        <div class="menu">
+            <a href="/">Trang chủ</a>
+            <a href="/search-room.html">Tra cứu phòng</a>
+            <a href="/booking.html">Đăng ký phòng</a>
+            <a href="#my-requests">Đơn của tôi</a>
+        </div>
+    </nav>
+
+    <main class="search-content booking-content">
+        <h1>Đăng ký sử dụng phòng</h1>
+        <p id="booking-access" class="booking-message" role="status">Đang kiểm tra đăng nhập…</p>
+        <a id="booking-login" href="/login.html" hidden>Đăng nhập bằng tài khoản demo</a>
+
+        <div id="booking-dashboard" hidden>
+            <div class="booking-account">
+                <span id="booking-user"></span>
+                <button type="button" id="booking-logout">Đăng xuất</button>
+            </div>
+            <form id="booking-form" class="search-box" method="post">
+                <div class="search-field">
+                    <label for="full-name">Họ tên</label>
+                    <input id="full-name" name="fullName" autocomplete="name" maxlength="120" required>
+                </div>
+                <div class="search-field">
+                    <label for="phone">Điện thoại</label>
+                    <input id="phone" name="phone" type="tel" autocomplete="tel" maxlength="25" required>
+                </div>
+                <div class="search-field">
+                    <label for="booking-email">Email</label>
+                    <input id="booking-email" name="email" type="email" autocomplete="email" maxlength="254" required>
+                </div>
+                <div class="search-field">
+                    <label for="unit">Đơn vị hoặc lớp</label>
+                    <input id="unit" name="unit" maxlength="120" required>
+                </div>
+                <div class="search-field">
+                    <label for="booking-room">Phòng</label>
+                    <select id="booking-room" name="roomCode" required></select>
+                </div>
+                <div class="search-field">
+                    <label for="booking-date">Ngày</label>
+                    <input id="booking-date" name="date" type="date" max="9999-12-31" required>
+                </div>
+                <div class="search-field">
+                    <label for="booking-slot">Ca sử dụng</label>
+                    <select id="booking-slot" name="slotCode" required></select>
+                </div>
+                <div class="search-field booking-purpose">
+                    <label for="purpose">Mục đích sử dụng</label>
+                    <textarea id="purpose" name="purpose" rows="3" maxlength="500" required></textarea>
+                </div>
+                <p id="frame-status" class="booking-message booking-full-width" role="status"></p>
+                <div class="search-field booking-full-width captcha-field">
+                    <label for="captcha-code">Mã bảo vệ (Captcha)</label>
+                    <div class="captcha-row">
+                        <div id="captcha-image" class="captcha-image" aria-label="Ảnh mã bảo vệ"></div>
+                        <button type="button" id="captcha-refresh">Đổi mã</button>
+                        <input id="captcha-code" name="captchaCode" autocomplete="off" maxlength="10" placeholder="Nhập 5 ký tự trong ảnh" required>
+                        <input type="hidden" id="captcha-id" name="captchaId">
+                    </div>
+                </div>
+                <div class="search-actions">
+                    <button type="submit" class="search-button">Gửi đơn</button>
+                </div>
+            </form>
+            <p id="submission-status" class="booking-message" role="status"></p>
+
+            <section class="booking-section">
+                <h2>Lịch nền demo</h2>
+                <p>Các khung dùng để thử gửi đơn, theo giờ Việt Nam.</p>
+                <div class="room-table">
+                    <table>
+                        <thead><tr><th scope="col">Phòng</th><th scope="col">Ngày</th><th scope="col">Ca</th><th scope="col">Tình trạng</th><th scope="col">Chọn nhanh</th></tr></thead>
+                        <tbody id="frame-list"></tbody>
+                    </table>
+                </div>
+            </section>
+
+            <section id="my-requests" class="booking-section">
+                <h2>Đơn của tôi</h2>
+                <p id="history-status" class="booking-message" role="status"></p>
+                <div id="history-table" class="room-table" hidden>
+                    <table>
+                        <thead><tr><th scope="col">Mã đơn</th><th scope="col">Phòng và ca</th><th scope="col">Trạng thái</th><th scope="col">Thao tác</th></tr></thead>
+                        <tbody id="booking-history"></tbody>
+                    </table>
+                </div>
+                <section id="order-detail" class="booking-section" hidden>
+                    <h3>Chi tiết đơn đăng ký</h3>
+                    <p id="order-detail-status" class="booking-message" role="status"></p>
+                    <dl class="review-details" id="order-detail-fields" hidden></dl>
+                    <button type="button" id="order-detail-close">Đóng chi tiết</button>
+                </section>
+            </section>
+        </div>
+    </main>
+</body>
+</html>

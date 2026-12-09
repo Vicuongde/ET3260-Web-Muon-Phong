@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Nhập lịch phòng từ Excel</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="schedule-import.js" defer></script>
+</head>
+<body class="search-page">
+    <nav class="navbar">
+        <div class="logo"><span class="logo-title">Đồ án</span><span class="logo-subtitle">Mượn phòng</span></div>
+        <div class="menu">
+            <a href="/">Trang chủ</a>
+            <a href="/search-room.html">Tra cứu phòng</a>
+            <a href="/review.html">Xét duyệt</a>
+            <a href="/schedule-import.html" aria-current="page">Nhập lịch phòng</a>
+            <a href="/booking-records.html">Tra cứu hồ sơ</a>
+        </div>
+    </nav>
+    <main class="search-content booking-content">
+        <h1>Nhập lịch phòng từ Excel</h1>
+        <p id="import-access" class="booking-message" role="status">Đang kiểm tra quyền cán bộ…</p>
+        <a id="import-login" href="/login.html" hidden>Đăng nhập bằng tài khoản cán bộ</a>
+        <div id="import-dashboard" hidden>
+            <section class="booking-section">
+                <h2>Chuẩn bị tệp</h2>
+                <ul class="import-list">
+                    <li>Hàng 1 gồm 4 cột bắt buộc: <strong>Mã phòng</strong>, <strong>Ngày</strong>, <strong>Ca</strong>, <strong>Tình trạng</strong>; và 3 cột tùy chọn: <strong>Loại phòng</strong>, <strong>Sức chứa</strong>, <strong>Ghi chú</strong>. Mỗi dòng là một phòng, một ngày, một ca.</li>
+                    <li>Dùng đúng mã trong hệ thống, ví dụ <code>D9-103</code> và <code>CA_SANG</code> (08:00–10:00), <code>CA_CHIEU</code> (13:30–15:30), <code>CA_TOI</code> (18:00–20:00).</li>
+                    <li>Nhập ngày bằng ô kiểu ngày Excel hoặc văn bản dạng <code>YYYY-MM-DD</code> hay <code>DD/MM/YYYY</code>. Ngày được giữ theo lịch Việt Nam.</li>
+                    <li>Điền <code>TRONG</code> nếu mở đăng ký, <code>CO_DINH</code> nếu có lịch cố định hoặc <code>KHONG_KHA_DUNG</code> nếu không sử dụng được.</li>
+                    <li><strong>Loại phòng</strong> (ví dụ: Phòng học, Phòng thực hành máy tính) và <strong>Sức chứa</strong> (số nguyên từ 1 đến 10.000) sẽ tự cập nhật vào danh mục phòng nếu điền; để trống sẽ giữ nguyên thông tin phòng hiện có.</li>
+                    <li>Bỏ cột <strong>Ghi chú</strong> để giữ ghi chú đã lưu. Nếu có cột này, để ô trống sẽ xóa ghi chú của khung tương ứng.</li>
+                </ul>
+                <p class="booking-message"><a class="search-button import-template" href="/api/schedule-import/template.xlsx" download>Tải mẫu Excel</a></p>
+            </section>
+            <form id="import-form" class="search-box booking-section" method="post">
+                <div class="search-field booking-full-width">
+                    <label for="import-file">Tệp Excel (.xlsx, tối đa 2 MB và 5.000 dòng)</label>
+                    <input id="import-file" name="workbook" type="file" accept=".xlsx" required>
+                </div>
+                <div class="search-actions">
+                    <button class="search-button" type="submit">Nhập lịch</button>
+                </div>
+            </form>
+            <p id="import-status" class="booking-message" role="status"></p>
+            <ul id="import-errors" class="import-list" hidden></ul>
+        </div>
+    </main>
+</body>
+</html>

@@ -1,0 +1,892 @@
+
+/* =================================
+   1. THIẾT LẬP CHUNG
+================================= */
+
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+body {
+    font-family: "Segoe UI", Arial, sans-serif;
+    background-color: #ffffff;
+    color: #333333;
+}
+
+/* =================================
+   2. THANH ĐẦU TRANG
+================================= */
+
+.navbar {
+    width: 100%;
+    background-color: #005A58;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 5px 2%;
+    border: 4px solid #005A58;
+    position: fixed;
+    top: 0;
+    left: 0;
+    z-index: 1000;
+}
+.home-page {
+    padding-top: 90px;
+}
+
+/* Tên đồ án bên trái */
+
+.logo {
+    display: flex;
+    flex-direction: column;
+    width: 145px;
+    text-align: center;
+    line-height: 1;
+    flex-shrink: 0;
+}
+
+.logo-title {
+    color: #ffffff;
+    font-size: 36px;
+    font-weight: 900;
+    letter-spacing: 2px;
+}
+
+.home-page .logo-ueh {
+    color: #ffffff;
+    font-size: 48px;
+    font-weight: 900;
+    letter-spacing: 2px;
+}
+
+.logo-subtitle,
+.home-page .logo-university {
+    color: #f58223;
+    font-size: 16px;
+    font-weight: bold;
+    letter-spacing: 1px;
+}
+
+/* Menu bên phải */
+
+.menu {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 25px;
+}
+
+.menu a {
+    color: #ffffff;
+    text-decoration: none;
+    font-size: 24px;
+    font-weight: normal;
+    white-space: nowrap;
+}
+
+.menu a:hover {
+    color: #f58223;
+}
+
+/* =================================
+   3. TIÊU ĐỀ HỆ THỐNG
+================================= */
+
+.page-title {
+    width: 100%;
+    background-color: #ffffff;
+    text-align: center;
+    padding: 10px 15px;
+}
+
+.page-title h1 {
+    color: #005A58;
+    font-size: 40px;
+    font-weight: bold;
+    background: none;
+    padding: 0;
+}
+
+.image-caption {
+    margin-top: 8px;
+    font-size: 0.875rem;
+}
+
+/* =================================
+   4. KHU VỰC ẢNH BANNER
+================================= */
+
+main {
+    width: 100%;
+    margin: 0;
+    padding: 0;
+}
+
+
+/* Danh sách ảnh */
+.banner-list {
+    width: 100%;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    background-color: #eeeeee;
+}
+
+/* Từng ảnh */
+.banner {
+    width: 100%;
+    height: 650px;
+    position: relative;
+    overflow: hidden;
+    border-top: 4px solid #ffffff;
+    border-bottom: 4px solid #ffffff;
+}
+
+.banner img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+#banner2,
+#banner3,
+#banner4 {
+    height: 100vh;
+}
+
+/* Chữ Xem thêm và mũi tên */
+.scroll-more {
+    position: absolute;
+    bottom: 25px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
+
+    color: white;
+    text-decoration: none;
+    font-size: 20px;
+    font-weight: bold;
+
+    text-shadow: 0 2px 5px rgba(0,0,0,0.8);
+    animation: moveDown 1.2s infinite ease-in-out;
+}
+
+
+
+/* =================================
+   5. CHÂN TRANG
+================================= */
+
+
+.footer {
+    width: 100%;
+    background-color: #005A58;
+    color: white;
+    padding: 20px 4%;
+    margin-top: 30px;
+}
+
+.footer-row {
+    display: grid;
+    grid-template-columns: 58% 42%;
+    align-items: center;
+    padding: 5px 0;
+    gap: 15px;
+}
+
+.footer-row span {
+    font-size: 20px;
+    line-height: 1.6;
+}
+
+.footer a {
+    color: #F5A623;
+    text-decoration: none;
+}
+
+.footer a:hover {
+    text-decoration: underline;
+}
+
+@media (max-width: 768px) {
+    .footer-row {
+        grid-template-columns: 1fr;
+        gap: 5px;
+    }
+}
+ 
+
+
+
+/* =================================
+   TRANG ĐĂNG NHẬP
+================================= */
+
+.login-page {
+    min-height: 100vh;
+    background-color: #f4f6f6;
+}
+
+.login-container {
+    display: grid;
+    grid-template-columns: 45% 55%;
+    min-height: 100vh;
+}
+
+/* BÊN TRÁI */
+
+
+.login-banner {
+    background-color: #005A58;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    padding: 45px;
+    color: white;
+    overflow: hidden;
+}
+
+.login-logo {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    margin-bottom: 25px;
+    margin-left: 10px;
+}
+
+.login-logo span {
+    font-size: 45px;
+    font-weight: 900;
+    letter-spacing: 3px;
+}
+
+.login-logo small {
+    color: #f58223;
+    font-size: 18px;
+    font-weight: bold;
+}
+.login-logo span,
+.login-logo small {
+    margin: 0;
+    padding: 0;
+    line-height: 1;
+}
+.login-image {
+    width: 100%;
+    flex: 1;
+    min-height: 300px;
+    border-radius: 22px;
+    overflow: hidden;
+}
+
+.login-image img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+
+/* BÊN PHẢI */
+
+.login-form-section {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    padding: 40px;
+    background-color: #ffffff;
+}
+
+.login-box {
+    width: 100%;
+    max-width: 430px;
+}
+
+.login-box h2 {
+    color: #005A58;
+    font-size: 32px;
+    text-align: center;
+    margin-bottom: 30px;
+}
+
+.login-description {
+    text-align: center;
+    color: #777;
+    margin: 12px 0 35px;
+}
+
+/* TAB NGƯỜI DÙNG - QUẢN LÝ */
+
+.login-tabs {
+    display: flex;
+    background-color: #f0f3f3;
+    border-radius: 10px;
+    padding: 5px;
+    margin-bottom: 30px;
+}
+
+.login-tab {
+    flex: 1;
+    border: none;
+    background: transparent;
+    padding: 13px;
+    font-size: 17px;
+    cursor: pointer;
+    border-radius: 8px;
+    color: #555;
+    transition: 0.3s;
+}
+
+.login-tab.active {
+    background-color: #005A58;
+    color: white;
+}
+
+/* Ô NHẬP */
+
+.login-box form label {
+    display: block;
+    font-size: 15px;
+    font-weight: 600;
+    margin: 18px 0 8px;
+}
+
+.login-box form input:not([type="hidden"]) {
+    width: 100%;
+    padding: 14px;
+    border: 1px solid #d5dddd;
+    border-radius: 8px;
+    font-size: 15px;
+    outline: none;
+}
+
+.login-box form input:focus {
+    border-color: #005A58;
+}
+
+/* NÚT ĐĂNG NHẬP */
+
+.login-submit {
+    width: 100%;
+    padding: 14px;
+    margin-top: 30px;
+    background-color: #005A58;
+    color: white;
+    border: none;
+    border-radius: 8px;
+    font-size: 17px;
+    cursor: pointer;
+    transition: 0.3s;
+}
+
+.login-submit:hover {
+    background-color: #004441;
+}
+
+/* LIÊN KẾT */
+
+.login-links {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 25px;
+    gap: 12px;
+}
+
+.login-links a {
+    color: #005A58;
+    text-decoration: none;
+    font-size: 14px;
+}
+
+.login-links a:hover {
+    color: #f58223;
+}
+
+/* MÀN HÌNH NHỎ */
+
+@media (max-width: 768px) {
+    .login-container {
+        grid-template-columns: 1fr;
+    }
+
+    .login-banner {
+        min-height: 250px;
+    }
+
+    .login-form-section {
+        padding: 35px 20px;
+    }
+}
+.login-back {
+    text-align: left;
+    margin-top: 25px;
+}
+
+.login-back a {
+    color: #005A58;
+    text-decoration: none;
+    font-size: 20px;
+    font-weight: 600;
+}
+
+.login-back a:hover {
+    color: #f58223;
+}
+ 
+/* TRANG QUÊN MẬT KHẨU */
+
+.verification-row {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+}
+
+.verification-row input {
+    flex: 1;
+    min-width: 0;
+}
+
+.send-code {
+    padding: 14px 16px;
+    background-color: #005A58;
+    color: white;
+    border: none;
+    border-radius: 8px;
+    font-size: 14px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.send-code:hover {
+    background-color: #004441;
+}
+
+
+/* =================================
+   TRANG TRA CỨU PHÒNG
+================================= */
+
+.search-page {
+    min-height: 100vh;
+    padding-top: 90px;
+    background-color: #f4f6f6;
+}
+
+.search-content {
+    padding: 35px 5%;
+}
+
+.search-content h1 {
+    color: #005A58;
+    text-align: center;
+    font-size: 34px;
+    margin-bottom: 8px;
+}
+
+.search-demo-note {
+    text-align: center;
+    margin-bottom: 28px;
+}
+
+/* KHU VỰC TÌM KIẾM & BIỂU MẪU */
+
+.search-box {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 22px;
+    align-items: end;
+    background: white;
+    padding: 30px;
+    border-radius: 10px;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.08);
+}
+
+.search-field {
+    min-width: 0;
+}
+
+.search-field label {
+    display: block;
+    font-weight: 600;
+    margin-bottom: 10px;
+    color: #333;
+}
+
+.search-field input,
+.search-field select {
+    width: 100%;
+    padding: 12px;
+    border: 1px solid #ccc;
+    border-radius: 6px;
+    font-size: 15px;
+    background: white;
+}
+
+.search-field select:disabled,
+.search-field input:disabled {
+    background: #eee;
+    cursor: not-allowed;
+}
+
+.date-inputs,
+.period-selection {
+    display: flex;
+    gap: 10px;
+    width: 100%;
+}
+
+.date-inputs select,
+.period-selection select {
+    flex: 1;
+    min-width: 0;
+}
+
+.search-actions {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 10px;
+}
+
+.search-button {
+    width: auto;
+    padding: 13px 20px;
+    background: #005A58;
+    color: white;
+    border: none;
+    border-radius: 6px;
+    font-size: 16px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.search-button:hover {
+    background: #f58223;
+}
+
+#clear-time {
+    padding: 12px 19px;
+    border: 1px solid #005A58;
+    border-radius: 6px;
+    background: white;
+    color: #005A58;
+    font: inherit;
+    cursor: pointer;
+}
+
+.search-actions button:disabled {
+    opacity: 0.65;
+    cursor: not-allowed;
+}
+
+/* CHÚ THÍCH TRẠNG THÁI */
+
+.room-legend {
+    display: flex;
+    gap: 25px;
+    margin: 30px 0 20px;
+}
+
+/* BẢNG KẾT QUẢ */
+
+.room-table {
+    background-color: white;
+    border-radius: 10px;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+}
+
+.room-table table {
+    width: 100%;
+    border-collapse: collapse;
+    text-align: center;
+}
+
+.room-table th,
+.room-table td {
+    padding: 16px;
+    border-bottom: 1px solid #ddd;
+}
+
+.room-table th {
+    background-color: #005A58;
+    color: white;
+}
+
+/* MÀU TRẠNG THÁI */
+
+.available,
+.pending,
+.scheduled {
+    display: inline-block;
+    padding: 7px 12px;
+    border-radius: 5px;
+    font-size: 14px;
+}
+
+.available {
+    background-color: #d8f3dc;
+    color: #237a3b;
+}
+
+.pending {
+    background-color: #fff0c2;
+    color: #9a6b00;
+}
+
+.scheduled {
+    background-color: #f8d7da;
+    color: #a52834;
+}
+
+.booking-content h1 {
+    margin-bottom: 24px;
+}
+
+.booking-account {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 12px;
+    margin-bottom: 16px;
+}
+
+.booking-purpose {
+    grid-column: span 2;
+}
+
+.booking-full-width {
+    grid-column: 1 / -1;
+}
+
+.booking-purpose textarea {
+    width: 100%;
+    padding: 12px;
+    border: 1px solid #ccc;
+    border-radius: 6px;
+    font: inherit;
+    resize: vertical;
+}
+
+.booking-message:not(:empty),
+.booking-section {
+    margin-top: 16px;
+}
+
+.booking-section {
+    scroll-margin-top: 100px;
+}
+
+.booking-section h2 {
+    color: #005A58;
+    margin-bottom: 8px;
+}
+
+.booking-section .room-table {
+    margin-top: 10px;
+}
+
+.booking-section td:first-child {
+    overflow-wrap: anywhere;
+}
+
+.booking-content button:not(.search-button) {
+    padding: 7px 12px;
+    border: 1px solid #005A58;
+    border-radius: 6px;
+    background: white;
+    color: #005A58;
+    cursor: pointer;
+}
+
+.review-details {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);
+    gap: 8px 16px;
+    margin: 0 0 18px;
+    padding: 16px;
+    background: white;
+    border-radius: 10px;
+    overflow-wrap: anywhere;
+}
+
+.review-details dt {
+    font-weight: 600;
+}
+
+.review-conflicts {
+    padding-left: 24px;
+}
+
+.import-list {
+    padding-left: 24px;
+    line-height: 1.6;
+}
+
+.import-template {
+    display: inline-block;
+    text-decoration: none;
+}
+
+#review-form[hidden],
+#record-fields[hidden],
+#order-detail-fields[hidden] {
+    display: none;
+}
+
+.booking-row-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+}
+
+.booking-history-note {
+    margin-top: 6px;
+    font-size: 0.9rem;
+}
+
+.captcha-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+}
+
+.captcha-image {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 180px;
+    min-height: 54px;
+    border-radius: 6px;
+    overflow: hidden;
+}
+
+.captcha-row input[name="captchaCode"] {
+    flex: 1 1 200px;
+    max-width: 260px;
+}
+
+.login-box .captcha-row {
+    margin-bottom: 10px;
+}
+
+@media (max-width: 768px) {
+    .navbar {
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 8px 12px;
+        padding: 8px 12px;
+    }
+
+    .logo {
+        width: auto;
+    }
+
+    .logo-title {
+        font-size: 22px;
+    }
+
+    .home-page .logo-ueh {
+        font-size: 28px;
+    }
+
+    .logo-subtitle,
+    .home-page .logo-university {
+        font-size: 12px;
+    }
+
+    .menu {
+        width: 100%;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 8px 14px;
+    }
+
+    .menu a {
+        font-size: 15px;
+    }
+
+    .home-page,
+    .search-page {
+        padding-top: 112px;
+    }
+
+    .page-title h1,
+    .search-content h1 {
+        font-size: 24px;
+    }
+
+    .search-content {
+        padding: 20px 14px;
+    }
+
+    .search-box {
+        grid-template-columns: 1fr;
+        gap: 14px;
+        padding: 18px;
+    }
+
+    .booking-purpose {
+        grid-column: auto;
+    }
+
+    .search-actions {
+        justify-content: stretch;
+    }
+
+    .search-actions button {
+        width: 100%;
+    }
+
+    .booking-account {
+        flex-wrap: wrap;
+        justify-content: flex-start;
+    }
+
+    .review-details {
+        grid-template-columns: 1fr;
+        gap: 4px;
+    }
+
+    .review-details dd {
+        margin-bottom: 10px;
+    }
+
+    .captcha-row {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .captcha-row input[name="captchaCode"] {
+        max-width: none;
+    }
+
+    .room-legend {
+        flex-wrap: wrap;
+        gap: 12px;
+    }
+
+    .room-table table {
+        min-width: 600px;
+    }
+
+    .room-table th,
+    .room-table td {
+        padding: 10px 8px;
+        font-size: 14px;
+    }
+
+    .footer-row span {
+        font-size: 15px;
+    }
+}

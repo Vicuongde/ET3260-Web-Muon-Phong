@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tra cứu hồ sơ đăng ký</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="booking-records.js" defer></script>
+</head>
+<body class="search-page">
+    <nav class="navbar">
+        <div class="logo"><span class="logo-title">Đồ án</span><span class="logo-subtitle">Mượn phòng</span></div>
+        <div class="menu">
+            <a href="/">Trang chủ</a>
+            <a href="/review.html">Xét duyệt</a>
+            <a href="/schedule-import.html">Nhập lịch phòng</a>
+            <a href="/booking-records.html" aria-current="page">Tra cứu hồ sơ</a>
+        </div>
+    </nav>
+
+    <main class="search-content booking-content">
+        <h1>Tra cứu hồ sơ đăng ký</h1>
+        <p id="records-access" class="booking-message" role="status">Đang kiểm tra quyền cán bộ…</p>
+        <a id="records-login" href="/login.html" hidden>Đăng nhập bằng tài khoản cán bộ</a>
+
+        <div id="records-dashboard" hidden>
+            <p class="search-demo-note">Phạm vi một năm tính theo thời điểm gửi đơn, theo giờ Việt Nam.</p>
+            <form id="records-form" class="search-box" novalidate>
+                <div class="search-field">
+                    <label for="record-code">Mã đơn</label>
+                    <input id="record-code" name="code" type="search">
+                </div>
+                <div class="search-field">
+                    <label for="record-room">Mã phòng</label>
+                    <input id="record-room" name="roomCode" type="search">
+                </div>
+                <div class="search-field">
+                    <label for="record-state">Trạng thái</label>
+                    <select id="record-state" name="status">
+                        <option value="">Tất cả trạng thái</option>
+                        <option value="CHO_DUYET">Chờ duyệt</option>
+                        <option value="DA_DUYET">Đã duyệt</option>
+                        <option value="TU_CHOI">Từ chối</option>
+                        <option value="DA_HUY">Đã hủy</option>
+                    </select>
+                </div>
+                <div class="search-field">
+                    <label for="record-from">Ngày sử dụng từ</label>
+                    <input id="record-from" name="from" type="date" min="0001-01-01" max="9999-12-31">
+                </div>
+                <div class="search-field">
+                    <label for="record-to">Ngày sử dụng đến</label>
+                    <input id="record-to" name="to" type="date" min="0001-01-01" max="9999-12-31">
+                </div>
+                <div class="search-actions">
+                    <button class="search-button" type="submit">Tra cứu</button>
+                </div>
+            </form>
+
+            <p id="records-status" class="booking-message" role="status"></p>
+            <section class="room-table booking-section" id="records-table" aria-label="Kết quả tra cứu" hidden>
+                <table>
+                    <thead><tr>
+                        <th scope="col">Mã đơn</th>
+                        <th scope="col">Người đăng ký</th>
+                        <th scope="col">Phòng</th>
+                        <th scope="col">Ngày sử dụng</th>
+                        <th scope="col">Ca</th>
+                        <th scope="col">Thời điểm gửi</th>
+                        <th scope="col">Trạng thái</th>
+                    </tr></thead>
+                    <tbody id="records-list"></tbody>
+                </table>
+            </section>
+
+            <section class="booking-section" id="record-detail" hidden>
+                <h2>Chi tiết hồ sơ</h2>
+                <p id="record-detail-status" class="booking-message" role="status"></p>
+                <dl class="review-details" id="record-fields" hidden></dl>
+
+                <form class="search-box booking-section" id="record-cancel-form" hidden novalidate>
+                    <div class="search-field booking-purpose booking-full-width">
+                        <label for="record-cancel-reason">Lý do hủy đơn đã duyệt (bắt buộc)</label>
+                        <textarea id="record-cancel-reason" rows="3" maxlength="500"></textarea>
+                    </div>
+                    <div class="search-actions">
+                        <button type="submit" class="search-button">Hủy đơn đã duyệt</button>
+                    </div>
+                    <p id="record-cancel-status" class="booking-full-width" role="status"></p>
+                </form>
+
+                <a href="#" id="record-close">Đóng chi tiết</a>
+            </section>
+        </div>
+    </main>
+</body>
+</html>
