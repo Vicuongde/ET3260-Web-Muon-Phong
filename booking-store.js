@@ -209,8 +209,47 @@ transaction(() => {
     }
 
     const addRoom = db.prepare('INSERT OR IGNORE INTO PHONG VALUES (?, ?, ?, ?, ?)');
+    const activateSeedRoom = db.prepare(`
+        UPDATE PHONG
+        SET active = 1,
+            capacity = COALESCE(capacity, ?),
+            room_type = COALESCE(room_type, ?)
+        WHERE code = ? AND active = 0
+    `);
     addRoom.run('D9-103', 1, 40, 'Phòng học', 1);
     addRoom.run('D9-104', 1, 50, 'Phòng học', 1);
+
+    const floor2To5Rooms = [
+        // Tầng 2
+        ['D9-201', 50, 'Phòng học'],
+        ['D9-202', 50, 'Phòng học'],
+        ['D9-203', 60, 'Phòng học'],
+        ['D9-204', 45, 'Phòng thực hành máy tính'],
+        ['D9-205', 45, 'Phòng thực hành máy tính'],
+        // Tầng 3
+        ['D9-301', 50, 'Phòng học'],
+        ['D9-302', 50, 'Phòng học'],
+        ['D9-303', 60, 'Phòng học'],
+        ['D9-304', 45, 'Phòng thực hành máy tính'],
+        ['D9-305', 45, 'Phòng thực hành máy tính'],
+        // Tầng 4
+        ['D9-401', 40, 'Phòng học'],
+        ['D9-402', 50, 'Phòng học'],
+        ['D9-403', 50, 'Phòng học'],
+        ['D9-404', 40, 'Phòng thực hành máy tính'],
+        ['D9-405', 45, 'Phòng thực hành máy tính'],
+        // Tầng 5
+        ['D9-501', 60, 'Phòng học'],
+        ['D9-502', 60, 'Phòng học'],
+        ['D9-503', 50, 'Phòng học'],
+        ['D9-504', 45, 'Phòng thực hành máy tính'],
+        ['D9-505', 45, 'Phòng thực hành máy tính']
+    ];
+    for (const [code, capacity, roomType] of floor2To5Rooms) {
+        addRoom.run(code, 1, capacity, roomType, 0);
+        activateSeedRoom.run(capacity, roomType, code);
+    }
+
     for (const group of catalog.groups) {
         if (group.name === 'Sân thể thao') continue;
         for (const { code } of group.entries) {
@@ -224,6 +263,7 @@ transaction(() => {
     addSlot.run('CA_TOI', 'Ca tối', '18:00', '20:00');
 
     const addFrame = db.prepare('INSERT OR IGNORE INTO LICH_PHONG (room_code, use_date, slot_code, status) VALUES (?, ?, ?, ?)');
+    const addFrameWithNote = db.prepare('INSERT OR IGNORE INTO LICH_PHONG (room_code, use_date, slot_code, status, note) VALUES (?, ?, ?, ?, ?)');
     const tomorrow = dateFromToday(1);
     const nextDay = dateFromToday(2);
     addFrame.run('D9-103', tomorrow, 'CA_SANG', 'TRONG');
@@ -232,6 +272,42 @@ transaction(() => {
     addFrame.run('D9-104', tomorrow, 'CA_CHIEU', 'TRONG');
     addFrame.run('D9-103', nextDay, 'CA_SANG', 'TRONG');
     addFrame.run('D9-103', dateFromToday(-1), 'CA_SANG', 'TRONG');
+
+    // Nạp sẵn lịch nền cho 20 phòng tầng 2–5 trong 7 ngày tới (theo giờ VN) và khung 2026-12-10..2026-12-16
+    const seedDates = new Set([
+        '2026-12-10', '2026-12-11', '2026-12-12', '2026-12-13',
+        '2026-12-14', '2026-12-15', '2026-12-16'
+    ]);
+    for (let offset = 0; offset < 7; offset++) {
+        seedDates.add(dateFromToday(offset));
+    }
+    const sortedSeedDates = [...seedDates].sort();
+    const seedSlots = ['CA_SANG', 'CA_CHIEU', 'CA_TOI'];
+
+    for (let rIdx = 0; rIdx < floor2To5Rooms.length; rIdx++) {
+        const [roomCode, , roomType] = floor2To5Rooms[rIdx];
+        const isComputerLab = roomType.includes('máy tính');
+        for (let dIdx = 0; dIdx < sortedSeedDates.length; dIdx++) {
+            const useDate = sortedSeedDates[dIdx];
+            for (let sIdx = 0; sIdx < seedSlots.length; sIdx++) {
+                const slotCode = seedSlots[sIdx];
+                const bucket = (rIdx * 7 + dIdx * 3 + sIdx) % 20;
+                let status;
+                let note;
+                if (bucket === 19) {
+                    status = 'KHONG_KHA_DUNG';
+                    note = 'Bảo trì định kỳ thiết bị phòng';
+                } else if (bucket >= 14) {
+                    status = 'CO_LICH_CO_DINH';
+                    note = 'Lịch giảng dạy chính khóa';
+                } else {
+                    status = 'TRONG';
+                    note = isComputerLab ? 'Phòng máy mở đăng ký thực hành' : 'Mở đăng ký học bù';
+                }
+                addFrameWithNote.run(roomCode, useDate, slotCode, status, note);
+            }
+        }
+    }
 });
 
 const roomDetails = db.prepare('SELECT code, active, capacity, room_type AS roomType, demo FROM PHONG');

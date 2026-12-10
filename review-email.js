@@ -33,7 +33,34 @@ function flag(name, fallback) {
     return value === 'true';
 }
 
-function createSmtp() {
+function textToHtml(text) {
+    const escaped = String(text || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    return `<div style="font-family:Segoe UI,Arial,sans-serif;line-height:1.6;color:#222;">${escaped.replace(/\n/g, '<br>')}</div>`;
+}
+
+function createMailer() {
+    const webhookUrl = process.env.EMAIL_WEBHOOK_URL?.trim();
+    if (webhookUrl) {
+        let parsedUrl;
+        try {
+            parsedUrl = new URL(webhookUrl);
+        } catch {
+            throw new Error('EMAIL_WEBHOOK_URL không phải URL hợp lệ.');
+        }
+        if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+            throw new Error('EMAIL_WEBHOOK_URL phải dùng giao thức http hoặc https.');
+        }
+        return {
+            mode: 'webhook',
+            webhookUrl,
+            fromName: 'Phong KHDT-KT',
+            close: () => {}
+        };
+    }
+
     const host = process.env.SMTP_HOST?.trim();
     if (!host) return null;
 
@@ -47,26 +74,68 @@ function createSmtp() {
     const pass = process.env.SMTP_PASS;
     if (Boolean(user) !== Boolean(pass)) throw new Error('Cần khai báo cả SMTP_USER và SMTP_PASS khi dùng xác thực.');
     const auth = user && pass ? { user, pass } : undefined;
+    const transport = nodemailer.createTransport({
+        host, port, secure, auth, requireTLS: !secure && flag('SMTP_REQUIRE_TLS', Boolean(auth)),
+        connectionTimeout: 5000, greetingTimeout: 5000, socketTimeout: 20000
+    });
     return {
+        mode: 'smtp',
         from: sender.headerFrom,
         envelopeFrom: sender.envelopeFrom,
-        transport: nodemailer.createTransport({
-            host, port, secure, auth, requireTLS: !secure && flag('SMTP_REQUIRE_TLS', Boolean(auth)),
-            connectionTimeout: 5000, greetingTimeout: 5000, socketTimeout: 20000
-        })
+        transport,
+        close: () => transport.close()
     };
 }
 
-async function deliver(smtp, job) {
+async function deliverViaWebhook(mailer, { recipient, subject, text }) {
+    const response = await fetch(mailer.webhookUrl, {
+        method: 'POST',
+        redirect: 'follow',
+        headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(15000),
+        body: JSON.stringify({
+            to: recipient,
+            subject,
+            text,
+            html: textToHtml(text),
+            fromName: mailer.fromName
+        })
+    });
+    const rawText = await response.text();
+    let parsed;
+    try {
+        parsed = JSON.parse(rawText);
+    } catch {
+        throw Object.assign(
+            new Error(`Webhook không trả JSON hợp lệ (HTTP ${response.status}).`),
+            { code: `WEBHOOK_HTTP_${response.status}` }
+        );
+    }
+    if (!response.ok || parsed?.ok !== true) {
+        const detail = typeof parsed?.error === 'string' && parsed.error.trim()
+            ? parsed.error.trim().slice(0, 120)
+            : `HTTP_${response.status}`;
+        throw Object.assign(new Error(detail), { code: `WEBHOOK_ERROR: ${detail}` });
+    }
+    return { accepted: [recipient] };
+}
+
+async function deliver(mailer, job) {
     const recipient = normalizeEmail(job.recipient);
     if (!singleAddress.test(recipient)) throw Object.assign(new Error('Địa chỉ nhận không hợp lệ.'), { code: 'INVALID_RECIPIENT' });
-    const id = createHash('sha256').update(`${job.orderCode}/${job.result}`).digest('hex');
     const subject = job.subject || `Thông báo đơn ${job.orderCode}`;
     const text = job.body || '';
-    const result = await smtp.transport.sendMail({
-        from: smtp.from,
+
+    if (mailer.mode === 'webhook') {
+        await deliverViaWebhook(mailer, { recipient, subject, text });
+        return;
+    }
+
+    const id = createHash('sha256').update(`${job.orderCode}/${job.result}`).digest('hex');
+    const result = await mailer.transport.sendMail({
+        from: mailer.from,
         to: { address: recipient },
-        envelope: { from: smtp.envelopeFrom, to: [recipient] },
+        envelope: { from: mailer.envelopeFrom, to: [recipient] },
         subject,
         text,
         messageId: `<${id}@et3260.local>`
@@ -74,15 +143,21 @@ async function deliver(smtp, job) {
     if (result.accepted.length !== 1) throw Object.assign(new Error('SMTP không nhận thư.'), { code: 'RECIPIENT_REJECTED' });
 }
 
-async function drain(smtp) {
+async function drain(mailer) {
     const counts = { sent: 0, failed: 0 };
     let job;
     while ((job = bookings.claimReviewEmail())) {
         let failure = null;
         try {
-            await deliver(smtp, job);
+            await deliver(mailer, job);
         } catch (error) {
-            failure = [error.code, error.errno, error.responseCode].filter(Boolean).join(' ') || 'SMTP_ERROR';
+            if (error?.name === 'TimeoutError') {
+                failure = 'WEBHOOK_TIMEOUT';
+            } else {
+                failure = [error.code, error.errno, error.responseCode].filter(Boolean).join(' ')
+                    || error.name
+                    || 'EMAIL_ERROR';
+            }
         }
         if (bookings.settleReviewEmail(job, failure)) counts[failure ? 'failed' : 'sent']++;
     }
@@ -90,21 +165,21 @@ async function drain(smtp) {
 }
 
 function startReviewEmailWorker() {
-    let smtp;
+    let mailer;
     try {
-        smtp = createSmtp();
+        mailer = createMailer();
     } catch (error) {
         console.error('Cấu hình email xét duyệt:', error.message);
         return;
     }
-    if (!smtp) return;
+    if (!mailer) return;
 
     let running = false;
     async function tick() {
         if (running) return;
         running = true;
         try {
-            await drain(smtp);
+            await drain(mailer);
         } catch (error) {
             console.error('Không xử lý được hàng đợi email xét duyệt:', error.code ?? 'SQLITE_ERROR');
         } finally {
@@ -116,15 +191,15 @@ function startReviewEmailWorker() {
 }
 
 async function retry() {
-    const smtp = createSmtp();
-    if (!smtp) throw new Error('Hãy cấu hình SMTP_HOST và SMTP_FROM trước khi thử lại.');
+    const mailer = createMailer();
+    if (!mailer) throw new Error('Hãy cấu hình EMAIL_WEBHOOK_URL hoặc SMTP_HOST và SMTP_FROM trước khi thử lại.');
     try {
         const requeued = bookings.retryFailedReviewEmails();
-        const { sent, failed } = await drain(smtp);
+        const { sent, failed } = await drain(mailer);
         console.log(`Đưa lại vào hàng đợi ${requeued} email lỗi. Lượt này gửi ${sent}, lỗi ${failed}.`);
         if (failed) process.exitCode = 1;
     } finally {
-        smtp.transport.close();
+        mailer.close();
     }
 }
 

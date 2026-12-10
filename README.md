@@ -24,7 +24,7 @@ Nếu muốn hệ thống gửi email thật qua Gmail SMTP hoặc máy chủ SM
 Copy-Item .env.smtp.example .env
 ```
 
-`npm start` và `npm run email:retry` tự động nạp tệp `.env` (nếu tồn tại). Tệp `.env` đã được loại trừ trong `.gitignore` để không lộ mật khẩu ứng dụng.
+`npm start` và `npm run email:retry` tự động nạp tệp `.env` (nếu tồn tại). Tệp `.env` đã được loại trừ trong `.gitignore` để không lộ mật khẩu ứng dụng. Khi triển khai trên nền tảng cloud chặn cổng SMTP (như Render Free Tier), có thể khai báo biến `EMAIL_WEBHOOK_URL` (HTTPS Webhook, ví dụ Google Apps Script) để hệ thống tự động gửi email qua HTTPS thay cho SMTP.
 
 ## Thử các luồng demo
 
