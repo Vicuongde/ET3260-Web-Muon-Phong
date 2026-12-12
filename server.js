@@ -55,7 +55,8 @@ function getScheduleStatus(roomDay, start, end) {
 app.get('/api/room-slots', (_req, res) => res.json(bookings.slots.all()));
 
 app.get('/api/rooms', async (req, res) => {
-    const { date = '', slotCode = '' } = req.query;
+    const { date = '', slotCode = '', includeSlots = '' } = req.query;
+    const wantsDailySlots = includeSlots === '1';
     let { start = '', end = '' } = req.query;
     if (slotCode !== '') {
         const slot = typeof slotCode === 'string' && bookings.slotByCode.get(slotCode);
@@ -64,9 +65,15 @@ app.get('/api/rooms', async (req, res) => {
         }
         ({ startTime: start, endTime: end } = slot);
     }
-    const validationError = validateScheduleQuery(date, start, end);
-    if (validationError) {
-        return res.status(400).json({ error: validationError });
+    if (wantsDailySlots) {
+        if (!date || !isValidDate(date)) {
+            return res.status(400).json({ error: 'Ngày không hợp lệ.' });
+        }
+    } else {
+        const validationError = validateScheduleQuery(date, start, end);
+        if (validationError) {
+            return res.status(400).json({ error: validationError });
+        }
     }
 
     let rooms;
@@ -80,6 +87,7 @@ app.get('/api/rooms', async (req, res) => {
                 code,
                 building: name,
                 floor: floor ?? null,
+                active: Boolean(details.get(code)?.active),
                 capacity: details.get(code)?.capacity ?? null,
                 roomType: details.get(code)?.roomType ?? null,
                 demo: Boolean(details.get(code)?.demo)
@@ -101,10 +109,13 @@ app.get('/api/rooms', async (req, res) => {
             .map(roomDay => [roomDay.roomCode, roomDay]));
         const frames = bookings.scheduleFrames.all(date);
         const hasSqlFramesForDate = frames.length > 0;
+        const allSlots = bookings.slots.all();
+        const framesByRoomSlot = new Map();
         const frameStatusByRoom = new Map();
         for (const frame of frames) {
+            framesByRoomSlot.set(`${frame.roomCode}|${frame.slotCode}`, frame);
             const reserved = frame.reserved || frame.status === 'CO_LICH_CO_DINH';
-            const overlaps = start < frame.endTime && frame.startTime < end;
+            const overlaps = start && end ? (start < frame.endTime && frame.startTime < end) : true;
             if (slotCode ? frame.slotCode === slotCode : overlaps) {
                 const label = reserved
                     ? 'Đã có lịch'
@@ -115,6 +126,57 @@ app.get('/api/rooms', async (req, res) => {
                 }
             }
         }
+
+        if (wantsDailySlots) {
+            const nowMs = Date.now();
+            return res.json(rooms.map(room => {
+                const slotDetails = allSlots.map(slot => {
+                    const frame = framesByRoomSlot.get(`${room.code}|${slot.code}`);
+                    const expired = Date.parse(`${date}T${slot.startTime}:00+07:00`) <= nowMs;
+                    if (!frame) {
+                        const fallback = hasSqlFramesForDate
+                            ? 'Chưa mở lịch'
+                            : getScheduleStatus(roomDaysByCode.get(room.code), slot.startTime, slot.endTime);
+                        return {
+                            slotCode: slot.code,
+                            slotName: slot.name,
+                            startTime: slot.startTime,
+                            endTime: slot.endTime,
+                            status: fallback === 'Chưa đủ dữ liệu' ? 'Chưa mở lịch' : fallback,
+                            note: null,
+                            reserved: false,
+                            pending: false,
+                            expired,
+                            canBook: false
+                        };
+                    }
+                    const reserved = Boolean(frame.reserved || frame.status === 'CO_LICH_CO_DINH');
+                    const pending = Boolean(frame.pending);
+                    const status = reserved
+                        ? 'Đã có lịch'
+                        : (frame.status === 'TRONG' && pending ? 'Có yêu cầu chờ duyệt' : frameLabels[frame.status]);
+                    const note = frame.note
+                        || (frame.reserved ? 'Đã có đơn được duyệt' : (frame.status === 'CO_LICH_CO_DINH' ? 'Lịch cố định' : null));
+                    return {
+                        slotCode: slot.code,
+                        slotName: slot.name,
+                        startTime: slot.startTime,
+                        endTime: slot.endTime,
+                        status,
+                        note,
+                        reserved,
+                        pending,
+                        expired,
+                        canBook: Boolean(room.active && frame.status === 'TRONG' && !reserved && !expired)
+                    };
+                });
+                return {
+                    ...room,
+                    slots: slotDetails
+                };
+            }));
+        }
+
         return res.json(rooms.map(room => ({
             ...room,
             scheduleStatus: frameStatusByRoom.get(room.code)

@@ -5,16 +5,47 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Xét duyệt yêu cầu sử dụng phòng</title>
     <link rel="stylesheet" href="style.css">
+    <script src="navbar.js" defer></script>
     <script src="review.js" defer></script>
 </head>
 <body class="search-page">
     <nav class="navbar">
-        <div class="logo"><span class="logo-title">Đồ án</span><span class="logo-subtitle">Mượn phòng</span></div>
-        <div class="menu">
-            <a href="/">Trang chủ</a>
-            <a href="/search-room.html">Tra cứu phòng</a>
-            <a href="/review.html" aria-current="page">Xét duyệt</a>
-        </div>
+        <a class="brand-logo" href="/" aria-label="Hệ thống mượn phòng học và phòng máy tính - Trang chủ">
+            <svg class="brand-logo-icon" width="44" height="44" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                <path d="M32 3L55 12V30C55 45.5 45.2 55.8 32 61C18.8 55.8 9 45.5 9 30V12L32 3Z" fill="#0F5C52" stroke="#FFB800" stroke-width="3" stroke-linejoin="round"/>
+                <polygon points="32,7.2 33.3,10.2 36.6,10.5 34.1,12.6 34.9,15.8 32,14.1 29.1,15.8 29.9,12.6 27.4,10.5 30.7,10.2" fill="#FFB800"/>
+                <circle cx="32" cy="33" r="14.5" stroke="#FFB800" stroke-width="3.2" stroke-dasharray="4.2 3.1" opacity="0.9"/>
+                <polygon points="14.5,22.5 22,17.5 29.5,22.5" fill="#FFFFFF"/>
+                <rect x="15.5" y="23" width="13" height="1.4" fill="#E2E8F0"/>
+                <rect x="16.5" y="24.4" width="2" height="5.8" fill="#FFFFFF"/>
+                <rect x="25.5" y="24.4" width="2" height="5.8" fill="#FFFFFF"/>
+                <path d="M19.8 30.2V26.6C19.8 25.4 20.8 24.4 22 24.4C23.2 24.4 24.2 25.4 24.2 26.6V30.2H19.8Z" fill="#FFFFFF"/>
+                <rect x="14.5" y="30.2" width="15" height="1.8" rx="0.8" fill="#E2E8F0"/>
+                <rect x="31.5" y="20.5" width="17.5" height="12.5" rx="2" fill="#FFFFFF"/>
+                <rect x="33.3" y="22.3" width="13.9" height="8.5" rx="0.8" fill="#0F5C52"/>
+                <rect x="38.8" y="33" width="3" height="2.4" fill="#E2E8F0"/>
+                <rect x="36" y="35.4" width="8.5" height="1.6" rx="0.8" fill="#FFFFFF"/>
+                <rect x="15" y="34" width="17.5" height="14" rx="2" fill="#FFFFFF"/>
+                <path d="M15 36C15 34.9 15.9 34 17 34H30.5C31.6 34 32.5 34.9 32.5 36V38.4H15V36Z" fill="#FFB800"/>
+                <rect x="18.5" y="32.2" width="1.8" height="3.2" rx="0.9" fill="#FFFFFF"/>
+                <rect x="27.2" y="32.2" width="1.8" height="3.2" rx="0.9" fill="#FFFFFF"/>
+                <rect x="17.5" y="40.2" width="2.3" height="2" rx="0.4" fill="#94A3B8"/>
+                <rect x="21" y="40.2" width="2.3" height="2" rx="0.4" fill="#94A3B8"/>
+                <rect x="24.5" y="40.2" width="2.3" height="2" rx="0.4" fill="#FFB800"/>
+                <rect x="28" y="40.2" width="2.3" height="2" rx="0.4" fill="#94A3B8"/>
+                <rect x="17.5" y="43.8" width="2.3" height="2" rx="0.4" fill="#94A3B8"/>
+                <rect x="21" y="43.8" width="2.3" height="2" rx="0.4" fill="#94A3B8"/>
+                <rect x="24.5" y="43.8" width="2.3" height="2" rx="0.4" fill="#94A3B8"/>
+                <rect x="28" y="43.8" width="2.3" height="2" rx="0.4" fill="#94A3B8"/>
+                <circle cx="45.5" cy="45.5" r="9.5" fill="#16A34A" stroke="#FFFFFF" stroke-width="2.4"/>
+                <path d="M41.3 45.7L44.1 48.5L49.9 42.7" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span class="brand-text">
+                <span class="brand-title">HỆ THỐNG MƯỢN PHÒNG</span>
+                <span class="brand-subtitle">HỌC &amp; PHÒNG MÁY TÍNH</span>
+            </span>
+        </a>
+        <div class="menu" data-auth-menu></div>
     </nav>
 
     <main class="search-content booking-content">
@@ -33,11 +64,23 @@
 
             <section class="booking-section">
                 <h2>Đơn chờ duyệt</h2>
-                <p id="review-empty" hidden>Không có đơn chờ duyệt.</p>
+                <div class="review-filter-bar" id="review-filters" role="group" aria-label="Lọc nhanh đơn chờ duyệt">
+                    <button type="button" class="review-filter-btn is-active" data-filter="all">Tất cả đơn chờ <span class="filter-count" id="count-all">0</span></button>
+                    <button type="button" class="review-filter-btn" data-filter="conflicts">Chỉ đơn trùng khung giờ <span class="filter-count" id="count-conflicts">0</span></button>
+                    <button type="button" class="review-filter-btn" data-filter="high">Ưu tiên cao <span class="filter-count" id="count-high">0</span></button>
+                </div>
+                <p id="review-empty" hidden>Không có đơn chờ duyệt phù hợp.</p>
                 <div class="room-table" id="review-table" hidden>
                     <table>
                         <thead>
-                            <tr><th scope="col">Mã đơn</th><th scope="col">Người đăng ký</th><th scope="col">Phòng và ca</th><th scope="col">Thao tác</th></tr>
+                            <tr>
+                                <th scope="col">Thứ tự FIFO &amp; Thời gian gửi</th>
+                                <th scope="col">Mã đơn</th>
+                                <th scope="col">Người đăng ký</th>
+                                <th scope="col">Phòng và ca</th>
+                                <th scope="col">Gợi ý ưu tiên</th>
+                                <th scope="col">Thao tác</th>
+                            </tr>
                         </thead>
                         <tbody id="review-queue"></tbody>
                     </table>
@@ -45,11 +88,26 @@
             </section>
 
             <section class="booking-section" id="review-detail" hidden>
-                <h2>Chi tiết đơn</h2>
+                <h2>Chi tiết đơn xét duyệt</h2>
                 <dl class="review-details" id="review-fields"></dl>
-                <h3>Các đơn chờ khác trùng khung</h3>
-                <p id="review-no-conflicts" hidden>Không có đơn chờ khác trùng khung.</p>
-                <ul class="review-conflicts" id="review-conflicts"></ul>
+                <h3>Đối chiếu các đơn chờ trùng khung giờ</h3>
+                <p id="review-no-conflicts" hidden>Không có đơn chờ khác trùng khung giờ này.</p>
+                <div class="room-table" id="review-conflicts-wrap" hidden>
+                    <table>
+                        <thead>
+                            <tr>
+                                <th scope="col">Thứ tự FIFO</th>
+                                <th scope="col">Mã đơn</th>
+                                <th scope="col">Người gửi &amp; Đơn vị</th>
+                                <th scope="col">Thời điểm gửi</th>
+                                <th scope="col">Mức ưu tiên</th>
+                                <th scope="col">Mục đích sử dụng</th>
+                                <th scope="col">Xem</th>
+                            </tr>
+                        </thead>
+                        <tbody id="review-conflicts"></tbody>
+                    </table>
+                </div>
 
                 <form class="search-box booking-section" id="review-form" novalidate>
                     <div class="search-field booking-purpose booking-full-width">
@@ -58,7 +116,7 @@
                     </div>
                     <div class="search-actions">
                         <button type="submit" value="reject">Từ chối</button>
-                        <button type="submit" value="approve" class="search-button">Duyệt</button>
+                        <button type="submit" value="approve" class="search-button">Duyệt đơn</button>
                     </div>
                     <p id="review-form-status" class="booking-full-width" role="status"></p>
                 </form>

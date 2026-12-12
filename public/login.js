@@ -22,6 +22,16 @@ form.addEventListener('submit', async event => {
             return;
         }
 
+        try {
+            sessionStorage.setItem('et3260_nav_session', JSON.stringify({
+                username: data.username,
+                role: data.role,
+                fullName: data.fullName || data.username
+            }));
+        } catch {
+            // Bỏ qua nếu trình duyệt chặn sessionStorage.
+        }
+
         if (data.role === 'staff') {
             location.assign('/review.html');
             return;

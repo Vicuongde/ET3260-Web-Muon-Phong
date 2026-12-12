@@ -494,7 +494,7 @@ const finishEmail = db.prepare(`
 `);
 const requeueFailedEmails = db.prepare("UPDATE REVIEW_EMAIL_OUTBOX SET status = 'PENDING' WHERE status = 'FAILED'");
 const scheduleFrames = db.prepare(`
-    SELECT l.room_code AS roomCode, l.slot_code AS slotCode, l.status,
+    SELECT l.room_code AS roomCode, l.slot_code AS slotCode, l.status, l.note,
         s.start_time AS startTime, s.end_time AS endTime,
         EXISTS (
             SELECT 1 FROM CHI_TIET_DON_DANG_KY c JOIN DON_DANG_KY d ON d.code = c.order_code

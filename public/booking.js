@@ -15,6 +15,12 @@ const captchaImage = document.getElementById('captcha-image');
 const captchaRefresh = document.getElementById('captcha-refresh');
 const captchaIdInput = document.getElementById('captcha-id');
 const captchaCodeInput = document.getElementById('captcha-code');
+const successModal = document.getElementById('booking-success-modal');
+const successModalSubtitle = document.getElementById('success-modal-subtitle');
+const successModalSummary = document.getElementById('success-modal-summary');
+const successModalWarning = document.getElementById('success-modal-warning');
+const modalViewOrdersBtn = document.getElementById('modal-view-orders');
+const modalCloseBtn = document.getElementById('modal-close');
 const submissionStatus = document.getElementById('submission-status');
 const submitButton = form.querySelector('button[type="submit"]');
 const frameFields = ['roomCode', 'date', 'slotCode'];
@@ -32,6 +38,7 @@ const timeFormat = new Intl.DateTimeFormat('vi-VN', {
     timeZone: 'Asia/Ho_Chi_Minh', dateStyle: 'short', timeStyle: 'short'
 });
 let options;
+let currentProfile = null;
 let activeDetailCode = null;
 let detailAbortController;
 
@@ -337,6 +344,54 @@ const handleFrameFieldChange = event => {
 form.addEventListener('change', handleFrameFieldChange);
 form.addEventListener('input', handleFrameFieldChange);
 
+function resetBookingFormAfterSubmit() {
+    form.elements.roomCode.value = '';
+    form.elements.date.value = '';
+    form.elements.slotCode.value = '';
+    form.elements.purpose.value = '';
+    if (currentProfile) {
+        if (currentProfile.fullName) form.elements.fullName.value = currentProfile.fullName;
+        if (currentProfile.phone) form.elements.phone.value = currentProfile.phone;
+        if (currentProfile.email) form.elements.email.value = currentProfile.email;
+        if (currentProfile.unit) form.elements.unit.value = currentProfile.unit;
+    }
+    updateFrameStatus();
+}
+
+function closeSuccessModal() {
+    successModal.hidden = true;
+    document.body.classList.remove('modal-open');
+}
+
+function showSuccessModal(order, warning) {
+    successModalSubtitle.textContent = `Email xác nhận đã được gửi tới ${order.email}. Yêu cầu đang chờ Phòng KHĐT-KT xét duyệt.`;
+    successModalSummary.replaceChildren();
+    const summaryRows = [
+        ['Mã đơn', order.code],
+        ['Phòng', order.roomCode],
+        ['Ngày sử dụng', displayDate(order.date)],
+        ['Ca sử dụng', displaySlot(order.slotName, order.startTime, order.endTime)],
+        ['Trạng thái', orderLabels[order.status] ?? order.status]
+    ];
+    for (const [label, value] of summaryRows) {
+        const dt = document.createElement('dt');
+        dt.textContent = label;
+        const dd = document.createElement('dd');
+        dd.textContent = value;
+        successModalSummary.append(dt, dd);
+    }
+    if (warning) {
+        successModalWarning.textContent = warning;
+        successModalWarning.hidden = false;
+    } else {
+        successModalWarning.textContent = '';
+        successModalWarning.hidden = true;
+    }
+    successModal.hidden = false;
+    document.body.classList.add('modal-open');
+    modalViewOrdersBtn.focus();
+}
+
 form.addEventListener('submit', async event => {
     event.preventDefault();
     if (submitButton.disabled) return;
@@ -350,7 +405,9 @@ form.addEventListener('submit', async event => {
         });
         const message = `Đã gửi yêu cầu đăng ký thành công. Yêu cầu đang chờ xét duyệt. Mã đơn: ${order.code}.`;
         submissionStatus.textContent = warning ? `${message} ${warning}` : message;
+        resetBookingFormAfterSubmit();
         await refresh();
+        showSuccessModal(order, warning);
     } catch (error) {
         submissionStatus.textContent = error.message;
     } finally {
@@ -359,17 +416,27 @@ form.addEventListener('submit', async event => {
     }
 });
 
+modalCloseBtn.addEventListener('click', closeSuccessModal);
+modalViewOrdersBtn.addEventListener('click', async () => {
+    closeSuccessModal();
+    await refresh();
+    document.getElementById('my-requests').scrollIntoView({ behavior: 'smooth', block: 'start' });
+});
+successModal.addEventListener('click', event => {
+    if (event.target === successModal) closeSuccessModal();
+});
+document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !successModal.hidden) closeSuccessModal();
+});
+
 captchaRefresh.addEventListener('click', loadCaptcha);
 orderDetailClose.addEventListener('click', closeOrderDetail);
 
 document.getElementById('booking-logout').addEventListener('click', async () => {
     try {
         await api('/api/session', { method: 'DELETE' });
-        form.reset();
-        history.replaceChildren();
-        closeOrderDetail();
-        submissionStatus.textContent = '';
-        showLogin();
+        try { sessionStorage.removeItem('et3260_nav_session'); } catch {}
+        location.assign('/login.html');
     } catch {
         submissionStatus.textContent = 'Không đăng xuất được. Vui lòng thử lại.';
     }
@@ -378,6 +445,7 @@ document.getElementById('booking-logout').addEventListener('click', async () => 
 async function initialize() {
     try {
         const profile = await api('/api/session');
+        currentProfile = profile;
         const [bookingOptions, orders] = await Promise.all([api('/api/booking-options'), api('/api/bookings')]);
         options = bookingOptions;
         document.getElementById('booking-user').textContent = `Đang dùng tài khoản ${profile.username}`;

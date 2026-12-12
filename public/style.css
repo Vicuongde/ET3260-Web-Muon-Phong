@@ -25,18 +25,60 @@ body {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding: 5px 2%;
-    border: 4px solid #005A58;
+    gap: 16px;
+    padding: 8px 2%;
+    border-bottom: 3px solid #0b4644;
     position: fixed;
     top: 0;
     left: 0;
     z-index: 1000;
 }
 .home-page {
-    padding-top: 90px;
+    padding-top: 78px;
 }
 
-/* Tên đồ án bên trái */
+/* Cụm Logo thương hiệu SVG bên trái */
+
+.brand-logo {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    text-decoration: none;
+    flex-shrink: 0;
+}
+
+.brand-icon,
+.brand-logo-icon {
+    display: block;
+    flex-shrink: 0;
+}
+
+.brand-text {
+    display: flex;
+    flex-direction: column;
+    line-height: 1.2;
+}
+
+.brand-title {
+    color: #FFFFFF;
+    font-size: 15.5px;
+    font-weight: 800;
+    letter-spacing: 0.4px;
+    white-space: nowrap;
+}
+
+.brand-subtitle {
+    color: #FFB800;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.9px;
+    white-space: nowrap;
+    margin-top: 2px;
+}
+
+.login-brand-logo {
+    margin-bottom: 24px;
+}
 
 .logo {
     display: flex;
@@ -75,19 +117,65 @@ body {
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    gap: 25px;
+    flex-wrap: wrap;
+    gap: 10px 18px;
 }
 
 .menu a {
     color: #ffffff;
     text-decoration: none;
-    font-size: 24px;
-    font-weight: normal;
+    font-size: 16.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    padding: 4px 2px;
+    border-bottom: 2px solid transparent;
+    transition: color 0.2s, border-color 0.2s;
+}
+
+.menu a:hover,
+.menu a.is-active {
+    color: #FFB800;
+}
+
+.menu a.is-active {
+    border-bottom-color: #FFB800;
+}
+
+.nav-user-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding-left: 10px;
+    border-left: 1px solid rgba(255, 255, 255, 0.28);
+}
+
+.nav-user-name {
+    color: #fef3c7;
+    font-size: 14px;
+    font-weight: 600;
+    max-width: 190px;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
 }
 
-.menu a:hover {
-    color: #f58223;
+.nav-logout-btn {
+    padding: 5px 11px;
+    border: 1px solid rgba(255, 255, 255, 0.75);
+    border-radius: 6px;
+    background: transparent;
+    color: #FFFFFF;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 0.2s, color 0.2s, border-color 0.2s;
+}
+
+.nav-logout-btn:hover {
+    background-color: #FFB800;
+    border-color: #FFB800;
+    color: #0b3d3b;
 }
 
 /* =================================
@@ -572,14 +660,20 @@ main {
     background: #f58223;
 }
 
-#clear-time {
+#clear-time,
+#reset-filters {
     padding: 12px 19px;
     border: 1px solid #005A58;
     border-radius: 6px;
     background: white;
     color: #005A58;
     font: inherit;
+    font-weight: 600;
     cursor: pointer;
+}
+
+#reset-filters:hover {
+    background: #f0f7f6;
 }
 
 .search-actions button:disabled {
@@ -780,12 +874,603 @@ main {
     margin-bottom: 10px;
 }
 
+/* =================================
+   MODAL THÔNG BÁO THÀNH CÔNG
+================================= */
+
+body.modal-open {
+    overflow: hidden;
+}
+
+.modal-backdrop[hidden] {
+    display: none;
+}
+
+.modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 2000;
+    background: rgba(15, 23, 42, 0.58);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 18px;
+}
+
+.modal-card {
+    width: 100%;
+    max-width: 500px;
+    background: #FFFFFF;
+    border-radius: 16px;
+    padding: 28px 26px 24px;
+    box-shadow: 0 24px 56px rgba(0, 0, 0, 0.28);
+    text-align: center;
+}
+
+.modal-icon-success {
+    width: 68px;
+    height: 68px;
+    margin: 0 auto 16px;
+    border-radius: 50%;
+    background-color: #16A34A;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 10px 24px rgba(22, 163, 74, 0.32);
+}
+
+.modal-title {
+    color: #0F5C52;
+    font-size: 22px;
+    font-weight: 800;
+    margin-bottom: 8px;
+}
+
+.modal-subtitle {
+    color: #4b5563;
+    font-size: 14.5px;
+    line-height: 1.5;
+    margin-bottom: 18px;
+}
+
+.modal-summary {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 8px 14px;
+    text-align: left;
+    background: #f4f8f7;
+    border: 1px solid #d7e6e4;
+    border-radius: 10px;
+    padding: 14px 16px;
+    margin-bottom: 16px;
+}
+
+.modal-summary dt {
+    font-weight: 700;
+    color: #0F5C52;
+    font-size: 14px;
+}
+
+.modal-summary dd {
+    margin: 0;
+    color: #1f2937;
+    font-size: 14px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.modal-warning {
+    background: #fff7db;
+    color: #854d0e;
+    border: 1px solid #fde68a;
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-size: 13.5px;
+    margin-bottom: 16px;
+    text-align: left;
+}
+
+.modal-actions {
+    display: flex;
+    justify-content: center;
+    gap: 12px;
+    margin-top: 8px;
+}
+
+.modal-actions .search-button {
+    min-width: 160px;
+}
+
+.modal-secondary-btn {
+    padding: 12px 22px;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    background: #FFFFFF;
+    color: #334155;
+    font-size: 15px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.modal-secondary-btn:hover {
+    background: #f1f5f9;
+}
+
+/* =================================
+   PHASE 2: BANNER GỢI Ý, THẺ PHÒNG 3 CA & MODAL ĐẶT NHANH
+================================= */
+
+.quick-search-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    background: #eef7f6;
+    border: 1px solid #b6dcd7;
+    border-left: 5px solid #0F5C52;
+    border-radius: 10px;
+    padding: 14px 18px;
+    margin-bottom: 18px;
+    color: #134e4a;
+    font-size: 15px;
+}
+
+.quick-search-link {
+    display: inline-block;
+    padding: 9px 16px;
+    border-radius: 6px;
+    background: #0F5C52;
+    color: #FFFFFF;
+    text-decoration: none;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.quick-search-link:hover {
+    background: #f58223;
+}
+
+.search-guide-box {
+    margin-top: 20px;
+    padding: 18px 20px;
+    background: #FFFFFF;
+    border: 1px dashed #94c5bf;
+    border-radius: 10px;
+    color: #1f2937;
+    line-height: 1.6;
+}
+
+.search-guide-box[hidden],
+.room-card-grid[hidden] {
+    display: none;
+}
+
+.room-card-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+    gap: 20px;
+    margin-top: 12px;
+}
+
+.room-card {
+    background: #FFFFFF;
+    border: 1px solid #dce7e6;
+    border-radius: 12px;
+    box-shadow: 0 3px 12px rgba(15, 92, 82, 0.08);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+}
+
+.room-card-header {
+    background: linear-gradient(135deg, #0F5C52 0%, #0b4640 100%);
+    color: #FFFFFF;
+    padding: 14px 18px;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+}
+
+.room-card-code {
+    font-size: 20px;
+    font-weight: 800;
+    letter-spacing: 0.4px;
+    margin: 0;
+}
+
+.room-card-location {
+    font-size: 13.5px;
+    color: #fef3c7;
+    margin-top: 3px;
+}
+
+.room-card-badges {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 5px;
+}
+
+.room-meta-badge {
+    display: inline-block;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.16);
+    color: #FFFFFF;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.room-meta-capacity {
+    background: #FFB800;
+    color: #0b3d3b;
+}
+
+.room-slots-list {
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.room-slot-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 12px;
+    border: 1px solid #e5eceb;
+    border-radius: 8px;
+    background: #fafcfc;
+}
+
+.room-slot-info {
+    min-width: 0;
+    flex: 1;
+}
+
+.room-slot-title {
+    font-size: 14px;
+    font-weight: 700;
+    color: #1f2937;
+    margin-bottom: 5px;
+}
+
+.slot-status-pill {
+    display: inline-block;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 12.5px;
+    font-weight: 700;
+}
+
+.slot-pill-available {
+    background: #DCFCE7;
+    color: #166534;
+}
+
+.slot-pill-pending {
+    background: #FEF3C7;
+    color: #92400E;
+}
+
+.slot-pill-busy {
+    background: #FEE2E2;
+    color: #991B1B;
+}
+
+.slot-pill-closed {
+    background: #F1F5F9;
+    color: #475569;
+}
+
+.room-slot-note {
+    margin-top: 5px;
+    font-size: 12.5px;
+    color: #4b5563;
+    line-height: 1.4;
+}
+
+.room-slot-action {
+    flex-shrink: 0;
+}
+
+.slot-book-btn {
+    padding: 8px 13px;
+    border: none;
+    border-radius: 6px;
+    background: #0F5C52;
+    color: #FFFFFF;
+    font-size: 13.5px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.slot-book-btn:hover {
+    background: #f58223;
+}
+
+.slot-locked-label {
+    display: inline-block;
+    padding: 6px 10px;
+    border-radius: 6px;
+    background: #e2e8f0;
+    color: #64748b;
+    font-size: 12.5px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.modal-card-wide {
+    max-width: 680px;
+    max-height: 92vh;
+    overflow-y: auto;
+    text-align: left;
+}
+
+.modal-card-wide .modal-title,
+.modal-card-wide .modal-subtitle {
+    text-align: center;
+}
+
+.quick-booking-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 14px;
+    margin-bottom: 14px;
+}
+
+.quick-booking-form input[readonly] {
+    background: #f1f5f9;
+    color: #334155;
+    font-weight: 600;
+    cursor: not-allowed;
+}
+
+.qb-error-text {
+    color: #b91c1c;
+    font-weight: 600;
+    text-align: center;
+    margin-bottom: 10px;
+}
+
+/* =================================
+   PHASE 3: FIFO, GỢI Ý ƯU TIÊN & BẢNG ĐỐI CHIẾU XÉT DUYỆT
+================================= */
+
+.review-filter-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin: 12px 0 14px;
+}
+
+.booking-content .review-filter-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 14px;
+    border: 1px solid #cbd5e1;
+    border-radius: 999px;
+    background: #FFFFFF;
+    color: #334155;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.2s, color 0.2s, border-color 0.2s;
+}
+
+.booking-content .review-filter-btn:hover {
+    border-color: #0F5C52;
+    color: #0F5C52;
+}
+
+.booking-content .review-filter-btn.is-active {
+    background: #0F5C52;
+    border-color: #0F5C52;
+    color: #FFFFFF;
+}
+
+.filter-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 22px;
+    height: 20px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: rgba(15, 92, 82, 0.12);
+    color: inherit;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.review-filter-btn.is-active .filter-count {
+    background: rgba(255, 255, 255, 0.24);
+}
+
+.fifo-cell-wrap {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+}
+
+.review-details .fifo-cell-wrap {
+    align-items: flex-start;
+}
+
+.fifo-badge {
+    display: inline-block;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12.5px;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.fifo-first {
+    background: #CCFBF1;
+    color: #0F766E;
+}
+
+.fifo-single {
+    background: #E6F4F1;
+    color: #0F5C52;
+}
+
+.fifo-later {
+    background: #F1F5F9;
+    color: #334155;
+}
+
+.fifo-delta {
+    font-size: 12px;
+    color: #64748b;
+    font-weight: 600;
+}
+
+.fifo-timestamp {
+    margin-top: 4px;
+    font-size: 12px;
+    color: #475569;
+    font-variant-numeric: tabular-nums;
+}
+
+.priority-badge {
+    display: inline-block;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.35;
+}
+
+.priority-high {
+    background: #FEE2E2;
+    color: #991B1B;
+}
+
+.priority-medium {
+    background: #FEF3C7;
+    color: #92400E;
+}
+
+.priority-standard {
+    background: #E0F2FE;
+    color: #075985;
+}
+
+.review-applicant-name {
+    font-weight: 600;
+    color: #1f2937;
+}
+
+.review-applicant-unit {
+    font-size: 12.5px;
+    color: #64748b;
+    margin-top: 2px;
+}
+
+.review-slot-tags {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px;
+    margin-top: 6px;
+}
+
+.conflict-warn-badge {
+    display: inline-block;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: #FFEDD5;
+    color: #C2410C;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.expired-warn-badge {
+    display: inline-block;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: #FEE2E2;
+    color: #991B1B;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.review-row-conflict {
+    background-color: #fffcf5;
+}
+
+#review-conflicts-wrap[hidden] {
+    display: none;
+}
+
+.comparison-row-current {
+    background-color: #ecfdf5;
+}
+
+.comparison-purpose-cell {
+    text-align: left;
+    max-width: 260px;
+}
+
+.comparison-current-tag {
+    display: inline-block;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: #0F5C52;
+    color: #FFFFFF;
+    font-size: 12px;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
 @media (max-width: 768px) {
     .navbar {
         flex-wrap: wrap;
         justify-content: center;
-        gap: 8px 12px;
-        padding: 8px 12px;
+        gap: 8px 10px;
+        padding: 8px 10px;
+    }
+
+    .brand-icon,
+    .brand-logo-icon {
+        width: 34px;
+        height: 34px;
+    }
+
+    .room-card-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .room-slot-item {
+        flex-direction: column;
+        align-items: flex-start;
+    }
+
+    .room-slot-action,
+    .slot-book-btn {
+        width: 100%;
+    }
+
+    .quick-booking-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .brand-title {
+        font-size: 13.5px;
+    }
+
+    .brand-subtitle {
+        font-size: 9.5px;
+        letter-spacing: 0.5px;
     }
 
     .logo {
@@ -809,16 +1494,36 @@ main {
         width: 100%;
         flex-wrap: wrap;
         justify-content: center;
-        gap: 8px 14px;
+        gap: 6px 12px;
     }
 
     .menu a {
-        font-size: 15px;
+        font-size: 14.5px;
+    }
+
+    .nav-user-group {
+        border-left: none;
+        padding-left: 0;
+        width: 100%;
+        justify-content: center;
+        padding-top: 4px;
     }
 
     .home-page,
     .search-page {
-        padding-top: 112px;
+        padding-top: 130px;
+    }
+
+    .modal-card {
+        padding: 22px 18px 20px;
+    }
+
+    .modal-actions {
+        flex-direction: column;
+    }
+
+    .modal-actions button {
+        width: 100%;
     }
 
     .page-title h1,
