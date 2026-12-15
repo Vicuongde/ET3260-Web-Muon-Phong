@@ -98,8 +98,13 @@ db.exec(`
     ) STRICT;
     CREATE TABLE IF NOT EXISTS DON_DANG_KY ${orderSchema};
     CREATE TABLE IF NOT EXISTS CHI_TIET_DON_DANG_KY ${orderDetailSchema};
+    CREATE INDEX IF NOT EXISTS idx_phong_active_code ON PHONG(active, code);
+    CREATE INDEX IF NOT EXISTS idx_lich_phong_date_room_slot ON LICH_PHONG(use_date, room_code, slot_code);
     CREATE INDEX IF NOT EXISTS idx_order_user ON DON_DANG_KY(user_id, submitted_at);
+    CREATE INDEX IF NOT EXISTS idx_order_status_submitted ON DON_DANG_KY(status, submitted_at);
+    CREATE INDEX IF NOT EXISTS idx_order_user_status ON DON_DANG_KY(user_id, status);
     CREATE INDEX IF NOT EXISTS idx_order_frame ON CHI_TIET_DON_DANG_KY(room_code, use_date, slot_code);
+    CREATE INDEX IF NOT EXISTS idx_chi_tiet_date_order ON CHI_TIET_DON_DANG_KY(use_date, order_code);
 `);
 
 const arrivalDate = new Intl.DateTimeFormat('sv-SE', {
@@ -141,6 +146,8 @@ try {
                 DROP TABLE DON_DANG_KY;
                 ALTER TABLE DON_DANG_KY_MIGRATION RENAME TO DON_DANG_KY;
                 CREATE INDEX idx_order_user ON DON_DANG_KY(user_id, submitted_at);
+                CREATE INDEX idx_order_status_submitted ON DON_DANG_KY(status, submitted_at);
+                CREATE INDEX idx_order_user_status ON DON_DANG_KY(user_id, status);
             `);
             columns = db.prepare('PRAGMA table_info(DON_DANG_KY)').all();
         }
@@ -177,6 +184,7 @@ try {
                 DROP TABLE CHI_TIET_DON_DANG_KY;
                 ALTER TABLE CHI_TIET_DON_DANG_KY_MIGRATION RENAME TO CHI_TIET_DON_DANG_KY;
                 CREATE INDEX idx_order_frame ON CHI_TIET_DON_DANG_KY(room_code, use_date, slot_code);
+                CREATE INDEX idx_chi_tiet_date_order ON CHI_TIET_DON_DANG_KY(use_date, order_code);
             `);
         }
 
@@ -380,6 +388,33 @@ const sampleCourses = [
 
 // Bổ sung an toàn (idempotent) trạng thái hoạt động và lịch nền 15 ngày (hôm nay -> +14 ngày) cho TOÀN BỘ tòa nhà trong PHONG.
 function seedAllBuildingsSchedule(daysAhead = 14) {
+    const startDate = dateFromToday(0);
+    const endDate = dateFromToday(daysAhead);
+    const daysCount = daysAhead + 1;
+    const slotCodes = ['CA_SANG', 'CA_CHIEU', 'CA_TOI'];
+
+    // Kiểm tra nhanh bằng 2 truy vấn nhẹ (0ms): nếu toàn bộ phòng đã active và đủ khung lịch thì bỏ qua vòng lặp ngay lập tức.
+    const roomSummary = db.prepare(`
+        SELECT COUNT(*) AS totalRooms,
+            SUM(CASE WHEN active = 0 OR capacity IS NULL OR room_type IS NULL THEN 1 ELSE 0 END) AS needsUpdate
+        FROM PHONG
+    `).get();
+    const expectedFrames = roomSummary.totalRooms * daysCount * slotCodes.length;
+    if (roomSummary.totalRooms > 0 && roomSummary.needsUpdate === 0) {
+        const existingFrames = db.prepare(
+            'SELECT COUNT(*) AS cnt FROM LICH_PHONG WHERE use_date BETWEEN ? AND ?'
+        ).get(startDate, endDate).cnt;
+        if (existingFrames >= expectedFrames) {
+            return {
+                skipped: true,
+                roomsActivated: 0,
+                framesInserted: 0,
+                totalRooms: roomSummary.totalRooms,
+                daysCount
+            };
+        }
+    }
+
     return transaction(() => {
         const allRooms = db.prepare('SELECT code, active, capacity, room_type AS roomType FROM PHONG ORDER BY code').all();
         const activateAndFillRoom = db.prepare(`
@@ -398,7 +433,6 @@ function seedAllBuildingsSchedule(daysAhead = 14) {
         for (let offset = 0; offset <= daysAhead; offset++) {
             targetDates.push(dateFromToday(offset));
         }
-        const slotCodes = ['CA_SANG', 'CA_CHIEU', 'CA_TOI'];
 
         let roomsActivated = 0;
         let framesInserted = 0;
@@ -433,7 +467,7 @@ function seedAllBuildingsSchedule(daysAhead = 14) {
                 }
             }
         }
-        return { roomsActivated, framesInserted, totalRooms: allRooms.length, daysCount: targetDates.length };
+        return { skipped: false, roomsActivated, framesInserted, totalRooms: allRooms.length, daysCount };
     });
 }
 

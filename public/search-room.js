@@ -13,6 +13,10 @@ const searchButton = form.querySelector('button[type="submit"]');
 const guideBox = document.getElementById('search-guide');
 const statusMessage = document.getElementById('room-status');
 const cardsContainer = document.getElementById('room-cards');
+const paginationBar = document.getElementById('room-pagination');
+const paginationInfo = document.getElementById('room-pagination-info');
+const loadMoreBtn = document.getElementById('room-load-more');
+const showAllBtn = document.getElementById('room-show-all');
 
 // Quick-booking modal elements
 const qbModal = document.getElementById('quick-booking-modal');
@@ -68,6 +72,11 @@ let scheduleRequest;
 let hasSearched = false;
 const selectedSlots = new Map();
 let activeModalItems = [];
+const ROOM_PAGE_SIZE = 24;
+let currentMatchedRooms = [];
+let currentSearchDate = '';
+let currentSlotFilter = '';
+let renderedRoomCount = 0;
 
 const formatDateVN = iso => iso ? iso.split('-').reverse().join('/') : '';
 const getTodayVN = () => vnTodayFormatter.format(new Date());
@@ -203,6 +212,155 @@ function hasAnyFilterSelected() {
     );
 }
 
+function hidePagination() {
+    if (paginationBar) paginationBar.hidden = true;
+    currentMatchedRooms = [];
+    renderedRoomCount = 0;
+}
+
+function buildRoomCardElement(room, date, slotFilter, isStaff) {
+    const card = document.createElement('article');
+    card.className = 'room-card';
+
+    const header = document.createElement('div');
+    header.className = 'room-card-header';
+
+    const titleWrap = document.createElement('div');
+    const title = document.createElement('h3');
+    title.className = 'room-card-code';
+    title.textContent = room.code;
+
+    const location = document.createElement('p');
+    location.className = 'room-card-location';
+    location.textContent = room.floor !== null
+        ? `Tòa ${room.building} • Tầng ${room.floor}`
+        : `Tòa ${room.building}`;
+    titleWrap.append(title, location);
+
+    const metaWrap = document.createElement('div');
+    metaWrap.className = 'room-card-badges';
+
+    const typeBadge = document.createElement('span');
+    typeBadge.className = 'room-meta-badge';
+    typeBadge.textContent = room.roomType ?? 'Chưa cập nhật loại phòng';
+
+    const capBadge = document.createElement('span');
+    capBadge.className = 'room-meta-badge room-meta-capacity';
+    capBadge.textContent = room.capacity != null ? `${room.capacity} chỗ` : 'Chưa rõ sức chứa';
+
+    metaWrap.append(typeBadge, capBadge);
+    header.append(titleWrap, metaWrap);
+
+    const slotsWrap = document.createElement('div');
+    slotsWrap.className = 'room-slots-list';
+
+    const visibleSlots = (room.slots || []).filter(slot => !slotFilter || slot.slotCode === slotFilter);
+    for (const slot of visibleSlots) {
+        const slotRow = document.createElement('div');
+        slotRow.className = 'room-slot-item';
+
+        const info = document.createElement('div');
+        info.className = 'room-slot-info';
+
+        const slotName = document.createElement('div');
+        slotName.className = 'room-slot-title';
+        slotName.textContent = `${slot.slotName} (${slot.startTime}–${slot.endTime})`;
+
+        const pill = document.createElement('span');
+        pill.className = `slot-status-pill ${slotStatusClass(slot.status, slot.expired)}`;
+        pill.textContent = slot.expired && slot.status !== 'Chưa mở lịch'
+            ? `${slot.status} (Đã quá giờ)`
+            : slot.status;
+
+        info.append(slotName, pill);
+
+        let noteText = '';
+        if (slot.status === 'Có yêu cầu chờ duyệt' && !slot.expired) {
+            noteText = 'Đã có đơn chờ duyệt, vẫn có thể gửi đơn';
+        } else if (slot.note) {
+            noteText = slot.note;
+        }
+        if (noteText) {
+            const note = document.createElement('p');
+            note.className = 'room-slot-note';
+            note.textContent = noteText;
+            info.append(note);
+        }
+
+        const actionWrap = document.createElement('div');
+        actionWrap.className = 'room-slot-action';
+
+        if (!isStaff) {
+            if (slot.canBook) {
+                const bookBtn = document.createElement('button');
+                bookBtn.type = 'button';
+                bookBtn.className = 'slot-book-btn';
+                bookBtn.textContent = 'Đăng ký ngay';
+                bookBtn.addEventListener('click', () => handleQuickBookClick(room, date, slot));
+                actionWrap.append(bookBtn);
+
+                if (isApplicantUser()) {
+                    const key = slotSelectionKey(room.code, date, slot.slotCode);
+                    const isSelected = selectedSlots.has(key);
+                    const selectBtn = document.createElement('button');
+                    selectBtn.type = 'button';
+                    selectBtn.className = `slot-select-btn${isSelected ? ' is-selected' : ''}`;
+                    selectBtn.dataset.slotKey = key;
+                    selectBtn.textContent = isSelected ? '✓ Đã chọn' : '+ Chọn vào danh sách đăng ký';
+                    selectBtn.addEventListener('click', () => toggleSlotSelection(room, date, slot, selectBtn));
+                    actionWrap.append(selectBtn);
+                }
+            } else {
+                const lockedLabel = document.createElement('span');
+                lockedLabel.className = 'slot-locked-label';
+                lockedLabel.textContent = slot.expired ? 'Đã quá giờ' : 'Không thể đặt';
+                actionWrap.append(lockedLabel);
+            }
+        }
+
+        slotRow.append(info, actionWrap);
+        slotsWrap.append(slotRow);
+    }
+
+    card.append(header, slotsWrap);
+    return card;
+}
+
+function updatePaginationControls() {
+    const total = currentMatchedRooms.length;
+    const remaining = Math.max(0, total - renderedRoomCount);
+    const slotText = currentSlotFilter ? `, ${slotSelect.selectedOptions[0].textContent}` : ', cả 3 ca';
+
+    if (total > ROOM_PAGE_SIZE) {
+        statusMessage.textContent = `Đang hiển thị ${renderedRoomCount} / ${total} phòng phù hợp cho ngày ${formatDateVN(currentSearchDate)}${slotText}.`;
+    } else {
+        statusMessage.textContent = `Tìm thấy ${total} phòng cho ngày ${formatDateVN(currentSearchDate)}${slotText}.`;
+    }
+
+    if (!paginationBar) return;
+    if (remaining > 0) {
+        const nextBatch = Math.min(ROOM_PAGE_SIZE, remaining);
+        paginationInfo.textContent = `Đang hiển thị ${renderedRoomCount} / ${total} phòng phù hợp`;
+        loadMoreBtn.textContent = `Xem thêm ${nextBatch} phòng nữa (còn ${remaining} phòng)`;
+        paginationBar.hidden = false;
+    } else {
+        paginationBar.hidden = true;
+    }
+}
+
+function renderMoreRoomCards(batchSize = ROOM_PAGE_SIZE) {
+    if (renderedRoomCount >= currentMatchedRooms.length) return;
+    const isStaff = currentUser && (currentUser.role === 'staff' || currentUser.role === 'QUAN_LY');
+    const endIndex = Math.min(currentMatchedRooms.length, renderedRoomCount + batchSize);
+    const fragment = document.createDocumentFragment();
+    for (let i = renderedRoomCount; i < endIndex; i++) {
+        fragment.append(buildRoomCardElement(currentMatchedRooms[i], currentSearchDate, currentSlotFilter, isStaff));
+    }
+    cardsContainer.append(fragment);
+    renderedRoomCount = endIndex;
+    updatePaginationControls();
+}
+
 function renderRoomCards(rooms, date) {
     const building = buildingSelect.value;
     const floor = floorSelect.value;
@@ -226,124 +384,19 @@ function renderRoomCards(rooms, date) {
     cardsContainer.replaceChildren();
     if (!matches.length) {
         cardsContainer.hidden = true;
+        hidePagination();
         statusMessage.textContent = `Không tìm thấy phòng phù hợp trong ngày ${formatDateVN(date)}.`;
         return;
     }
 
-    const isStaff = currentUser && (currentUser.role === 'staff' || currentUser.role === 'QUAN_LY');
-
-    for (const room of matches) {
-        const card = document.createElement('article');
-        card.className = 'room-card';
-
-        const header = document.createElement('div');
-        header.className = 'room-card-header';
-
-        const titleWrap = document.createElement('div');
-        const title = document.createElement('h3');
-        title.className = 'room-card-code';
-        title.textContent = room.code;
-
-        const location = document.createElement('p');
-        location.className = 'room-card-location';
-        location.textContent = room.floor !== null
-            ? `Tòa ${room.building} • Tầng ${room.floor}`
-            : `Tòa ${room.building}`;
-        titleWrap.append(title, location);
-
-        const metaWrap = document.createElement('div');
-        metaWrap.className = 'room-card-badges';
-
-        const typeBadge = document.createElement('span');
-        typeBadge.className = 'room-meta-badge';
-        typeBadge.textContent = room.roomType ?? 'Chưa cập nhật loại phòng';
-
-        const capBadge = document.createElement('span');
-        capBadge.className = 'room-meta-badge room-meta-capacity';
-        capBadge.textContent = room.capacity != null ? `${room.capacity} chỗ` : 'Chưa rõ sức chứa';
-
-        metaWrap.append(typeBadge, capBadge);
-        header.append(titleWrap, metaWrap);
-
-        const slotsWrap = document.createElement('div');
-        slotsWrap.className = 'room-slots-list';
-
-        const visibleSlots = (room.slots || []).filter(slot => !slotFilter || slot.slotCode === slotFilter);
-        for (const slot of visibleSlots) {
-            const slotRow = document.createElement('div');
-            slotRow.className = 'room-slot-item';
-
-            const info = document.createElement('div');
-            info.className = 'room-slot-info';
-
-            const slotName = document.createElement('div');
-            slotName.className = 'room-slot-title';
-            slotName.textContent = `${slot.slotName} (${slot.startTime}–${slot.endTime})`;
-
-            const pill = document.createElement('span');
-            pill.className = `slot-status-pill ${slotStatusClass(slot.status, slot.expired)}`;
-            pill.textContent = slot.expired && slot.status !== 'Chưa mở lịch'
-                ? `${slot.status} (Đã quá giờ)`
-                : slot.status;
-
-            info.append(slotName, pill);
-
-            let noteText = '';
-            if (slot.status === 'Có yêu cầu chờ duyệt' && !slot.expired) {
-                noteText = 'Đã có đơn chờ duyệt, vẫn có thể gửi đơn';
-            } else if (slot.note) {
-                noteText = slot.note;
-            }
-            if (noteText) {
-                const note = document.createElement('p');
-                note.className = 'room-slot-note';
-                note.textContent = noteText;
-                info.append(note);
-            }
-
-            const actionWrap = document.createElement('div');
-            actionWrap.className = 'room-slot-action';
-
-            if (!isStaff) {
-                if (slot.canBook) {
-                    const bookBtn = document.createElement('button');
-                    bookBtn.type = 'button';
-                    bookBtn.className = 'slot-book-btn';
-                    bookBtn.textContent = 'Đăng ký ngay';
-                    bookBtn.addEventListener('click', () => handleQuickBookClick(room, date, slot));
-                    actionWrap.append(bookBtn);
-
-                    if (isApplicantUser()) {
-                        const key = slotSelectionKey(room.code, date, slot.slotCode);
-                        const isSelected = selectedSlots.has(key);
-                        const selectBtn = document.createElement('button');
-                        selectBtn.type = 'button';
-                        selectBtn.className = `slot-select-btn${isSelected ? ' is-selected' : ''}`;
-                        selectBtn.dataset.slotKey = key;
-                        selectBtn.textContent = isSelected ? '✓ Đã chọn' : '+ Chọn vào danh sách đăng ký';
-                        selectBtn.addEventListener('click', () => toggleSlotSelection(room, date, slot, selectBtn));
-                        actionWrap.append(selectBtn);
-                    }
-                } else {
-                    const lockedLabel = document.createElement('span');
-                    lockedLabel.className = 'slot-locked-label';
-                    lockedLabel.textContent = slot.expired ? 'Đã quá giờ' : 'Không thể đặt';
-                    actionWrap.append(lockedLabel);
-                }
-            }
-
-            slotRow.append(info, actionWrap);
-            slotsWrap.append(slotRow);
-        }
-
-        card.append(header, slotsWrap);
-        cardsContainer.append(card);
-    }
+    currentMatchedRooms = matches;
+    currentSearchDate = date;
+    currentSlotFilter = slotFilter;
+    renderedRoomCount = 0;
 
     guideBox.hidden = true;
     cardsContainer.hidden = false;
-    const slotText = slotFilter ? `, ${slotSelect.selectedOptions[0].textContent}` : ', cả 3 ca';
-    statusMessage.textContent = `Tìm thấy ${matches.length} phòng cho ngày ${formatDateVN(date)}${slotText}.`;
+    renderMoreRoomCards(ROOM_PAGE_SIZE);
 }
 
 async function performSearch() {
@@ -353,12 +406,14 @@ async function performSearch() {
     const date = dateInput.value;
     if (!date || !dateInput.validity.valid) {
         cardsContainer.hidden = true;
+        hidePagination();
         statusMessage.textContent = 'Vui lòng chọn ngày sử dụng hợp lệ.';
         return;
     }
 
     if (!hasAnyFilterSelected()) {
         cardsContainer.hidden = true;
+        hidePagination();
         guideBox.hidden = false;
         statusMessage.textContent = 'Vui lòng chọn ít nhất một tiêu chí (Tòa, Tầng, Sức chứa hoặc Mã phòng) để tra cứu.';
         return;
@@ -368,6 +423,7 @@ async function performSearch() {
     scheduleRequest = controller;
     hasSearched = true;
     guideBox.hidden = true;
+    hidePagination();
     statusMessage.textContent = 'Đang tải lịch sử dụng 3 ca…';
 
     try {
@@ -587,6 +643,13 @@ qbForm.addEventListener('submit', async event => {
     }
 });
 
+if (loadMoreBtn) {
+    loadMoreBtn.addEventListener('click', () => renderMoreRoomCards(ROOM_PAGE_SIZE));
+}
+if (showAllBtn) {
+    showAllBtn.addEventListener('click', () => renderMoreRoomCards(currentMatchedRooms.length));
+}
+
 if (multiClearBtn) {
     multiClearBtn.addEventListener('click', () => {
         selectedSlots.clear();
@@ -735,6 +798,7 @@ async function initialize() {
             hasSearched = false;
             cardsContainer.replaceChildren();
             cardsContainer.hidden = true;
+            hidePagination();
             guideBox.hidden = false;
             statusMessage.textContent = 'Đã xóa bộ lọc. Chọn tiêu chí và bấm Tra cứu phòng.';
         });

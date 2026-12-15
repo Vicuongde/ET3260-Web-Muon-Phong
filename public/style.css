@@ -1793,6 +1793,37 @@ body.has-selection-bar {
     align-items: center;
 }
 
+.room-pagination-bar {
+    margin: 22px auto 10px;
+    padding: 16px 20px;
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 12px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
+}
+
+.room-pagination-bar[hidden] {
+    display: none !important;
+}
+
+.room-pagination-info {
+    margin: 0;
+    font-size: 14.5px;
+    font-weight: 600;
+    color: #334155;
+}
+
+.room-pagination-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 10px;
+}
+
 @media (max-width: 768px) {
     .navbar {
         flex-wrap: wrap;
