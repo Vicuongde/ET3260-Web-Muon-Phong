@@ -7,6 +7,7 @@ const capacitySelect = document.getElementById('capacity-filter');
 const slotSelect = document.getElementById('search-slot');
 const codeInput = document.getElementById('room-code');
 const codeDatalist = document.getElementById('room-code-list');
+const roomCodeHint = document.getElementById('room-code-hint');
 const resetButton = document.getElementById('reset-filters');
 const searchButton = form.querySelector('button[type="submit"]');
 const guideBox = document.getElementById('search-guide');
@@ -15,7 +16,11 @@ const cardsContainer = document.getElementById('room-cards');
 
 // Quick-booking modal elements
 const qbModal = document.getElementById('quick-booking-modal');
+const qbTitle = document.getElementById('quick-booking-title');
 const qbForm = document.getElementById('quick-booking-form');
+const qbSingleFields = document.getElementById('qb-single-fields');
+const qbMultiFields = document.getElementById('qb-multi-fields');
+const qbMultiList = document.getElementById('qb-multi-list');
 const qbRoom = document.getElementById('qb-room');
 const qbDateDisplay = document.getElementById('qb-date-display');
 const qbDate = document.getElementById('qb-date');
@@ -34,6 +39,13 @@ const qbWarning = document.getElementById('qb-warning');
 const qbError = document.getElementById('qb-error');
 const qbSubmit = document.getElementById('qb-submit');
 const qbCancel = document.getElementById('qb-cancel');
+
+// Floating multi-selection bar elements
+const multiBar = document.getElementById('multi-selection-bar');
+const multiCount = document.getElementById('multi-selection-count');
+const multiSummary = document.getElementById('multi-selection-summary');
+const multiClearBtn = document.getElementById('multi-selection-clear');
+const multiSubmitBtn = document.getElementById('multi-selection-submit');
 
 // Success modal elements
 const successModal = document.getElementById('search-success-modal');
@@ -54,9 +66,55 @@ let catalogRooms = [];
 let currentUser = null;
 let scheduleRequest;
 let hasSearched = false;
+const selectedSlots = new Map();
+let activeModalItems = [];
 
 const formatDateVN = iso => iso ? iso.split('-').reverse().join('/') : '';
 const getTodayVN = () => vnTodayFormatter.format(new Date());
+const slotSelectionKey = (roomCode, date, slotCode) => `${roomCode}|${date}|${slotCode}`;
+const isApplicantUser = () => Boolean(currentUser && currentUser.role !== 'staff' && currentUser.role !== 'QUAN_LY');
+
+function updateSelectionBar() {
+    if (!multiBar) return;
+    const items = [...selectedSlots.values()];
+    if (!items.length) {
+        multiBar.hidden = true;
+        document.body.classList.remove('has-selection-bar');
+        return;
+    }
+    multiCount.textContent = `Đã chọn ${items.length} khung phòng/ca:`;
+    const preview = items.slice(0, 4).map(item => `${item.roomCode} (${item.slotName} • ${formatDateVN(item.date)})`).join(', ');
+    multiSummary.textContent = items.length > 4 ? `${preview} và +${items.length - 4} khung khác` : preview;
+    multiBar.hidden = false;
+    document.body.classList.add('has-selection-bar');
+}
+
+function toggleSlotSelection(room, date, slot, btn) {
+    if (!isApplicantUser()) return;
+    const key = slotSelectionKey(room.code, date, slot.slotCode);
+    if (selectedSlots.has(key)) {
+        selectedSlots.delete(key);
+        btn.classList.remove('is-selected');
+        btn.textContent = '+ Chọn vào danh sách đăng ký';
+    } else {
+        if (selectedSlots.size >= 20) {
+            window.alert('Bạn chỉ có thể chọn tối đa 20 khung phòng/ca trong một đơn.');
+            return;
+        }
+        selectedSlots.set(key, {
+            roomCode: room.code,
+            date,
+            slotCode: slot.slotCode,
+            slotName: slot.slotName,
+            startTime: slot.startTime,
+            endTime: slot.endTime,
+            status: slot.status
+        });
+        btn.classList.add('is-selected');
+        btn.textContent = '✓ Đã chọn';
+    }
+    updateSelectionBar();
+}
 
 function matchesCapacity(room, filter) {
     if (!filter) return true;
@@ -120,6 +178,19 @@ function slotStatusClass(status, expired) {
         return 'slot-pill-busy';
     }
     return 'slot-pill-closed';
+}
+
+function resetGroupFilters() {
+    buildingSelect.value = '';
+    floorSelect.value = '';
+    capacitySelect.value = '';
+    slotSelect.value = '';
+    updateFloorOptions();
+}
+
+function clearQuickRoomCode() {
+    if (codeInput.value) codeInput.value = '';
+    if (roomCodeHint) roomCodeHint.hidden = true;
 }
 
 function hasAnyFilterSelected() {
@@ -241,6 +312,18 @@ function renderRoomCards(rooms, date) {
                     bookBtn.textContent = 'Đăng ký ngay';
                     bookBtn.addEventListener('click', () => handleQuickBookClick(room, date, slot));
                     actionWrap.append(bookBtn);
+
+                    if (isApplicantUser()) {
+                        const key = slotSelectionKey(room.code, date, slot.slotCode);
+                        const isSelected = selectedSlots.has(key);
+                        const selectBtn = document.createElement('button');
+                        selectBtn.type = 'button';
+                        selectBtn.className = `slot-select-btn${isSelected ? ' is-selected' : ''}`;
+                        selectBtn.dataset.slotKey = key;
+                        selectBtn.textContent = isSelected ? '✓ Đã chọn' : '+ Chọn vào danh sách đăng ký';
+                        selectBtn.addEventListener('click', () => toggleSlotSelection(room, date, slot, selectBtn));
+                        actionWrap.append(selectBtn);
+                    }
                 } else {
                     const lockedLabel = document.createElement('span');
                     lockedLabel.className = 'slot-locked-label';
@@ -339,13 +422,23 @@ function closeSuccessModal() {
 function showSuccessModal(order, warning) {
     successSubtitle.textContent = `Email xác nhận đã được gửi tới ${order.email}. Yêu cầu đang chờ Phòng KHĐT-KT xét duyệt.`;
     successSummary.replaceChildren();
-    const rows = [
-        ['Mã đơn', order.code],
-        ['Phòng', order.roomCode],
-        ['Ngày sử dụng', formatDateVN(order.date)],
-        ['Ca sử dụng', `${order.slotName} (${order.startTime}–${order.endTime})`],
-        ['Trạng thái', 'Chờ duyệt']
-    ];
+    const items = Array.isArray(order.items) && order.items.length
+        ? order.items
+        : [{ roomCode: order.roomCode, date: order.date, slotName: order.slotName, startTime: order.startTime, endTime: order.endTime }];
+    const rows = items.length > 1
+        ? [
+            ['Mã đơn', order.code],
+            ['Loại đăng ký', `Nhiều phòng / nhiều ca (${items.length} khung)`],
+            ['Khung đã chọn', items.map(item => `${item.roomCode} · ${formatDateVN(item.date)} · ${item.slotName} (${item.startTime}–${item.endTime})`).join(' | ')],
+            ['Trạng thái', 'Chờ duyệt']
+        ]
+        : [
+            ['Mã đơn', order.code],
+            ['Phòng', items[0].roomCode],
+            ['Ngày sử dụng', formatDateVN(items[0].date)],
+            ['Ca sử dụng', `${items[0].slotName} (${items[0].startTime}–${items[0].endTime})`],
+            ['Trạng thái', 'Chờ duyệt']
+        ];
     for (const [label, value] of rows) {
         const dt = document.createElement('dt');
         dt.textContent = label;
@@ -365,7 +458,7 @@ function showSuccessModal(order, warning) {
     successViewBtn.focus();
 }
 
-async function handleQuickBookClick(room, date, slot) {
+async function openBookingModal(items) {
     if (!currentUser) {
         const proceed = window.confirm('Bạn cần đăng nhập bằng tài khoản Người đăng ký để gửi yêu cầu mượn phòng. Chuyển đến trang Đăng nhập ngay?');
         if (proceed) location.assign('/login.html');
@@ -374,21 +467,44 @@ async function handleQuickBookClick(room, date, slot) {
     if (currentUser.role === 'staff' || currentUser.role === 'QUAN_LY') {
         return;
     }
+    if (!items.length) return;
+
+    activeModalItems = items;
+    const first = items[0];
+    const isMulti = items.length > 1;
 
     qbError.textContent = '';
-    qbRoom.value = room.code;
-    qbDate.value = date;
-    qbDateDisplay.value = formatDateVN(date);
-    qbSlot.value = slot.slotCode;
-    qbSlotDisplay.value = `${slot.slotName} (${slot.startTime}–${slot.endTime})`;
+    qbRoom.value = first.roomCode;
+    qbDate.value = first.date;
+    qbDateDisplay.value = formatDateVN(first.date);
+    qbSlot.value = first.slotCode;
+    qbSlotDisplay.value = `${first.slotName} (${first.startTime}–${first.endTime})`;
     qbFullName.value = currentUser.fullName || '';
     qbPhone.value = currentUser.phone || '';
     qbEmail.value = currentUser.email || '';
     qbUnit.value = currentUser.unit || '';
     qbPurpose.value = '';
 
-    if (slot.status === 'Có yêu cầu chờ duyệt') {
-        qbWarning.textContent = 'Lưu ý: Khung giờ này đã có đơn chờ duyệt của người khác, bạn vẫn có thể gửi đơn để Phòng KHĐT-KT xem xét.';
+    if (qbTitle) {
+        qbTitle.textContent = isMulti
+            ? `Đăng ký nhiều phòng / nhiều ca (${items.length} khung)`
+            : 'Đăng ký sử dụng phòng nhanh';
+    }
+    if (qbSingleFields) qbSingleFields.hidden = isMulti;
+    if (qbMultiFields) qbMultiFields.hidden = !isMulti;
+    if (qbMultiList) {
+        qbMultiList.replaceChildren(...items.map(item => {
+            const li = document.createElement('li');
+            li.textContent = `${item.roomCode} • ${formatDateVN(item.date)} • ${item.slotName} (${item.startTime}–${item.endTime})`;
+            return li;
+        }));
+    }
+
+    const hasPendingConflict = items.some(item => item.status === 'Có yêu cầu chờ duyệt');
+    if (hasPendingConflict) {
+        qbWarning.textContent = isMulti
+            ? 'Lưu ý: Một hoặc nhiều khung giờ đã có đơn chờ duyệt của người khác, bạn vẫn có thể gửi đơn để Phòng KHĐT-KT xem xét.'
+            : 'Lưu ý: Khung giờ này đã có đơn chờ duyệt của người khác, bạn vẫn có thể gửi đơn để Phòng KHĐT-KT xem xét.';
         qbWarning.hidden = false;
     } else {
         qbWarning.textContent = '';
@@ -401,6 +517,18 @@ async function handleQuickBookClick(room, date, slot) {
     qbPurpose.focus();
 }
 
+async function handleQuickBookClick(room, date, slot) {
+    return openBookingModal([{
+        roomCode: room.code,
+        date,
+        slotCode: slot.slotCode,
+        slotName: slot.slotName,
+        startTime: slot.startTime,
+        endTime: slot.endTime,
+        status: slot.status
+    }]);
+}
+
 qbForm.addEventListener('submit', async event => {
     event.preventDefault();
     if (qbSubmit.disabled) return;
@@ -408,10 +536,14 @@ qbForm.addEventListener('submit', async event => {
     qbError.textContent = '';
 
     try {
+        const itemsPayload = activeModalItems.length
+            ? activeModalItems.map(({ roomCode, date, slotCode }) => ({ roomCode, date, slotCode }))
+            : [{ roomCode: qbRoom.value, date: qbDate.value, slotCode: qbSlot.value }];
         const payload = {
-            roomCode: qbRoom.value,
-            date: qbDate.value,
-            slotCode: qbSlot.value,
+            roomCode: itemsPayload[0].roomCode,
+            date: itemsPayload[0].date,
+            slotCode: itemsPayload[0].slotCode,
+            items: itemsPayload,
             fullName: qbFullName.value,
             phone: qbPhone.value,
             email: qbEmail.value,
@@ -437,6 +569,10 @@ qbForm.addEventListener('submit', async event => {
             return;
         }
 
+        for (const item of itemsPayload) {
+            selectedSlots.delete(slotSelectionKey(item.roomCode, item.date, item.slotCode));
+        }
+        updateSelectionBar();
         qbPurpose.value = '';
         closeQuickModal();
         showSuccessModal(data.order, data.warning);
@@ -450,6 +586,23 @@ qbForm.addEventListener('submit', async event => {
         qbSubmit.disabled = false;
     }
 });
+
+if (multiClearBtn) {
+    multiClearBtn.addEventListener('click', () => {
+        selectedSlots.clear();
+        updateSelectionBar();
+        cardsContainer.querySelectorAll('.slot-select-btn.is-selected').forEach(btn => {
+            btn.classList.remove('is-selected');
+            btn.textContent = '+ Chọn vào danh sách đăng ký';
+        });
+    });
+}
+if (multiSubmitBtn) {
+    multiSubmitBtn.addEventListener('click', () => {
+        const items = [...selectedSlots.values()];
+        if (items.length) openBookingModal(items);
+    });
+}
 
 qbCaptchaRefresh.addEventListener('click', loadQuickCaptcha);
 qbCancel.addEventListener('click', closeQuickModal);
@@ -517,23 +670,50 @@ async function initialize() {
         updateFloorOptions();
 
         buildingSelect.addEventListener('change', () => {
+            clearQuickRoomCode();
             updateFloorOptions();
             if (hasSearched && hasAnyFilterSelected()) performSearch();
         });
         floorSelect.addEventListener('change', () => {
+            clearQuickRoomCode();
             updateRoomOptions();
             if (hasSearched && hasAnyFilterSelected()) performSearch();
         });
         roomSelect.addEventListener('change', () => {
+            clearQuickRoomCode();
             if (roomSelect.value) {
-                codeInput.value = '';
                 performSearch();
             } else if (hasSearched && hasAnyFilterSelected()) {
                 performSearch();
             }
         });
+        capacitySelect.addEventListener('change', () => {
+            clearQuickRoomCode();
+            if (hasSearched && hasAnyFilterSelected()) performSearch();
+        });
+        slotSelect.addEventListener('change', () => {
+            clearQuickRoomCode();
+            if (hasSearched && hasAnyFilterSelected()) performSearch();
+        });
+
+        codeInput.addEventListener('input', () => {
+            const hasCode = Boolean(codeInput.value.trim());
+            if (hasCode) {
+                resetGroupFilters();
+                if (roomCodeHint) roomCodeHint.hidden = false;
+            } else if (roomCodeHint) {
+                roomCodeHint.hidden = true;
+            }
+        });
         codeInput.addEventListener('change', () => {
-            const exact = catalogRooms.find(r => r.code.toUpperCase() === codeInput.value.trim().toUpperCase());
+            const trimmed = codeInput.value.trim();
+            if (!trimmed) {
+                if (roomCodeHint) roomCodeHint.hidden = true;
+                return;
+            }
+            resetGroupFilters();
+            if (roomCodeHint) roomCodeHint.hidden = false;
+            const exact = catalogRooms.find(r => r.code.toUpperCase() === trimmed.toUpperCase());
             if (exact) {
                 performSearch();
             }
@@ -541,17 +721,17 @@ async function initialize() {
 
         form.addEventListener('submit', event => {
             event.preventDefault();
+            if (codeInput.value.trim()) {
+                resetGroupFilters();
+                if (roomCodeHint) roomCodeHint.hidden = false;
+            }
             performSearch();
         });
 
         resetButton.addEventListener('click', () => {
             dateInput.value = getTodayVN();
-            buildingSelect.value = '';
-            floorSelect.value = '';
-            capacitySelect.value = '';
-            slotSelect.value = '';
-            codeInput.value = '';
-            updateFloorOptions();
+            resetGroupFilters();
+            clearQuickRoomCode();
             hasSearched = false;
             cardsContainer.replaceChildren();
             cardsContainer.hidden = true;
@@ -562,6 +742,20 @@ async function initialize() {
         searchButton.disabled = false;
         resetButton.disabled = false;
         statusMessage.textContent = '';
+
+        // Hỗ trợ mở nhanh từ trang Xét duyệt: search-room.html?date=YYYY-MM-DD&room=D9-201
+        const params = new URLSearchParams(location.search);
+        const paramDate = params.get('date')?.trim() ?? '';
+        const paramRoom = params.get('room')?.trim() ?? '';
+        if (/^\d{4}-\d{2}-\d{2}$/.test(paramDate)) {
+            dateInput.value = paramDate;
+        }
+        if (paramRoom) {
+            resetGroupFilters();
+            codeInput.value = paramRoom;
+            if (roomCodeHint) roomCodeHint.hidden = false;
+            await performSearch();
+        }
     } catch {
         statusMessage.textContent = 'Không tải được danh mục phòng. Vui lòng tải lại trang.';
     }

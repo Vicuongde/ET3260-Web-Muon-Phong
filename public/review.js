@@ -3,34 +3,28 @@ const dashboard = document.getElementById('review-dashboard');
 const loginLink = document.getElementById('review-login');
 const filterBar = document.getElementById('review-filters');
 const countAllEl = document.getElementById('count-all');
+const countCancelRequestsEl = document.getElementById('count-cancel-requests');
 const countConflictsEl = document.getElementById('count-conflicts');
 const countHighEl = document.getElementById('count-high');
 const queueBody = document.getElementById('review-queue');
 const detail = document.getElementById('review-detail');
 const fields = document.getElementById('review-fields');
+const conflictsHeading = document.getElementById('review-conflicts-heading');
 const conflictsWrap = document.getElementById('review-conflicts-wrap');
 const conflictsBody = document.getElementById('review-conflicts');
 const noConflictsEl = document.getElementById('review-no-conflicts');
 const form = document.getElementById('review-form');
+const reasonLabel = document.getElementById('review-reason-label');
 const reasonInput = document.getElementById('review-reason');
 const formStatus = document.getElementById('review-form-status');
 const feedback = document.getElementById('review-feedback');
+const pendingActions = document.getElementById('review-pending-actions');
+const cancelActions = document.getElementById('review-cancel-actions');
 const rejectButton = form.querySelector('button[value="reject"]');
 const approveButton = form.querySelector('button[value="approve"]');
-
-const scheduleForm = document.getElementById('staff-schedule-form');
-const scheduleSlotSelect = document.getElementById('staff-schedule-slot');
-const scheduleReset = document.getElementById('staff-schedule-reset');
-const scheduleStatus = document.getElementById('staff-schedule-status');
-const scheduleTable = document.getElementById('staff-schedule-table');
-const scheduleList = document.getElementById('staff-schedule-list');
-const scheduleSubmit = scheduleForm.querySelector('button[type="submit"]');
-
-const baseLabels = {
-    TRONG: 'Trống',
-    CO_LICH_CO_DINH: 'Lịch cố định',
-    KHONG_KHA_DUNG: 'Không khả dụng'
-};
+const rejectCancelButton = form.querySelector('button[value="reject_cancel"]');
+const approveCancelButton = form.querySelector('button[value="approve_cancel"]');
+const openSearchLink = document.getElementById('review-open-search');
 
 const vnDateTimeParts = new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Asia/Ho_Chi_Minh',
@@ -82,6 +76,9 @@ async function api(path, options) {
 
 const formatDate = value => value.split('-').reverse().join('/');
 const formatSlot = order => `${order.slotName} (${order.startTime}–${order.endTime})`;
+const getOrderItems = order => Array.isArray(order.items) && order.items.length
+    ? order.items
+    : [{ roomCode: order.roomCode, date: order.date, slotCode: order.slotCode, slotName: order.slotName, startTime: order.startTime, endTime: order.endTime }];
 
 function formatSubmittedAt(iso) {
     if (!iso) return '—';
@@ -169,8 +166,20 @@ function buildFifoBadge(fifoRank, groupSize, deltaMs) {
 }
 
 function enrichQueueWithFifo(orders) {
+    const cancelRequests = orders
+        .filter(order => order.status === 'YEU_CAU_HUY')
+        .sort((a, b) => Date.parse(a.cancelRequestedAt || a.submittedAt) - Date.parse(b.cancelRequestedAt || b.submittedAt))
+        .map(order => ({
+            ...order,
+            fifoRank: 0,
+            groupSize: 1,
+            fifoDeltaMs: 0,
+            priority: classifyPriority(order.purpose)
+        }));
+
+    const pendingOrders = orders.filter(order => order.status === 'CHO_DUYET');
     const groups = new Map();
-    for (const order of orders) {
+    for (const order of pendingOrders) {
         const key = `${order.roomCode}|${order.date}|${order.slotCode}`;
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push(order);
@@ -190,7 +199,7 @@ function enrichQueueWithFifo(orders) {
 
     // Sắp xếp nhóm theo thời điểm gửi sớm nhất của đơn #1 trong nhóm để các đơn cùng khung đứng liền kề nhau
     sortedGroups.sort((g1, g2) => compareByFifo(g1[0], g2[0]));
-    return sortedGroups.flat();
+    return [...cancelRequests, ...sortedGroups.flat()];
 }
 
 function statusBadgeClass(displayStatus) {
@@ -201,8 +210,11 @@ function statusBadgeClass(displayStatus) {
 
 function updateFilterCounts() {
     countAllEl.textContent = String(allEnrichedQueue.length);
-    countConflictsEl.textContent = String(allEnrichedQueue.filter(o => o.groupSize > 1).length);
-    countHighEl.textContent = String(allEnrichedQueue.filter(o => o.priority.level === 'high').length);
+    if (countCancelRequestsEl) {
+        countCancelRequestsEl.textContent = String(allEnrichedQueue.filter(o => o.status === 'YEU_CAU_HUY').length);
+    }
+    countConflictsEl.textContent = String(allEnrichedQueue.filter(o => o.status === 'CHO_DUYET' && o.groupSize > 1).length);
+    countHighEl.textContent = String(allEnrichedQueue.filter(o => o.status === 'CHO_DUYET' && o.priority.level === 'high').length);
 }
 
 function renderQueue(orders) {
@@ -213,8 +225,9 @@ function renderQueue(orders) {
 
 function renderFilteredQueue() {
     const visible = allEnrichedQueue.filter(order => {
-        if (activeFilter === 'conflicts') return order.groupSize > 1;
-        if (activeFilter === 'high') return order.priority.level === 'high';
+        if (activeFilter === 'cancel_requests') return order.status === 'YEU_CAU_HUY';
+        if (activeFilter === 'conflicts') return order.status === 'CHO_DUYET' && order.groupSize > 1;
+        if (activeFilter === 'high') return order.status === 'CHO_DUYET' && order.priority.level === 'high';
         return true;
     });
 
@@ -223,19 +236,42 @@ function renderFilteredQueue() {
     document.getElementById('review-table').hidden = visible.length === 0;
 
     for (const order of visible) {
+        const isCancelReq = order.status === 'YEU_CAU_HUY';
+        const items = getOrderItems(order);
         const row = queueBody.insertRow();
-        if (order.groupSize > 1) row.classList.add('review-row-conflict');
+        if (isCancelReq) row.classList.add('review-row-cancel-req');
+        else if (order.groupSize > 1) row.classList.add('review-row-conflict');
 
-        // Cột 1: Thứ tự FIFO & Thời gian gửi
+        // Cột 1: Thứ tự FIFO / Yêu cầu hủy & Thời gian gửi
         const fifoCell = row.insertCell();
-        fifoCell.append(buildFifoBadge(order.fifoRank, order.groupSize, order.fifoDeltaMs));
-        const timeLine = document.createElement('div');
-        timeLine.className = 'fifo-timestamp';
-        timeLine.textContent = formatSubmittedAt(order.submittedAt);
-        fifoCell.append(timeLine);
+        if (isCancelReq) {
+            const badge = document.createElement('span');
+            badge.className = 'review-cancel-req-badge';
+            badge.textContent = 'YÊU CẦU HỦY PHÒNG';
+            fifoCell.append(badge);
+            const timeLine = document.createElement('div');
+            timeLine.className = 'fifo-timestamp';
+            timeLine.textContent = `Xin hủy: ${formatSubmittedAt(order.cancelRequestedAt || order.submittedAt)}`;
+            fifoCell.append(timeLine);
+        } else {
+            fifoCell.append(buildFifoBadge(order.fifoRank, order.groupSize, order.fifoDeltaMs));
+            const timeLine = document.createElement('div');
+            timeLine.className = 'fifo-timestamp';
+            timeLine.textContent = formatSubmittedAt(order.submittedAt);
+            fifoCell.append(timeLine);
+        }
 
         // Cột 2: Mã đơn
-        row.insertCell().textContent = order.code;
+        const codeCell = row.insertCell();
+        const codeStrong = document.createElement('strong');
+        codeStrong.textContent = order.code;
+        codeCell.append(codeStrong);
+        if (items.length > 1) {
+            const multiTag = document.createElement('div');
+            multiTag.className = 'multi-order-tag';
+            multiTag.textContent = `Nhiều phòng (${items.length} khung)`;
+            codeCell.append(multiTag);
+        }
 
         // Cột 3: Người đăng ký & Đơn vị
         const userCell = row.insertCell();
@@ -249,11 +285,14 @@ function renderFilteredQueue() {
 
         // Cột 4: Phòng và ca + cảnh báo trùng
         const slotCell = row.insertCell();
-        const slotMain = document.createElement('div');
-        slotMain.textContent = `${order.roomCode} · ${formatDate(order.date)} · ${formatSlot(order)}`;
-        slotCell.append(slotMain);
+        for (const item of items) {
+            const slotMain = document.createElement('div');
+            slotMain.className = items.length > 1 ? 'multi-cell-line' : '';
+            slotMain.textContent = `${item.roomCode} · ${formatDate(item.date)} · ${formatSlot(item)}`;
+            slotCell.append(slotMain);
+        }
 
-        if (order.groupSize > 1 || order.expired) {
+        if (!isCancelReq && (order.groupSize > 1 || order.expired)) {
             const tags = document.createElement('div');
             tags.className = 'review-slot-tags';
             if (order.groupSize > 1) {
@@ -271,12 +310,19 @@ function renderFilteredQueue() {
             slotCell.append(tags);
         }
 
-        // Cột 5: Gợi ý ưu tiên
+        // Cột 5: Gợi ý ưu tiên hoặc Lý do xin hủy
         const prioCell = row.insertCell();
-        const prioBadge = document.createElement('span');
-        prioBadge.className = order.priority.className;
-        prioBadge.textContent = order.priority.label;
-        prioCell.append(prioBadge);
+        if (isCancelReq) {
+            const reasonPreview = document.createElement('div');
+            reasonPreview.className = 'review-cancel-reason-preview';
+            reasonPreview.textContent = `Lý do hủy: ${order.cancelRequestReason || '—'}`;
+            prioCell.append(reasonPreview);
+        } else {
+            const prioBadge = document.createElement('span');
+            prioBadge.className = order.priority.className;
+            prioBadge.textContent = order.priority.label;
+            prioCell.append(prioBadge);
+        }
 
         // Cột 6: Thao tác
         const actionCell = row.insertCell();
@@ -290,6 +336,69 @@ function renderFilteredQueue() {
 
 function renderDetails({ order, conflicts, frameCheck }) {
     fields.replaceChildren();
+    const isCancelReq = order.status === 'YEU_CAU_HUY';
+    const items = getOrderItems(order);
+    if (openSearchLink) {
+        const searchQuery = new URLSearchParams({ date: items[0].date, room: items[0].roomCode });
+        openSearchLink.href = `/search-room.html?${searchQuery}`;
+    }
+
+    const frameRows = items.length > 1
+        ? [
+            ['Loại đăng ký', `Nhiều phòng / nhiều ca (${items.length} khung)`],
+            ['Danh sách khung đăng ký', items.map((item, idx) => `${idx + 1}. ${item.roomCode} · ${formatDate(item.date)} · ${formatSlot(item)}`).join('\n')]
+        ]
+        : [
+            ['Phòng – Ngày – Ca', `${items[0].roomCode} · ${formatDate(items[0].date)} · ${formatSlot(items[0])}`]
+        ];
+
+    if (isCancelReq) {
+        const detailRows = [
+            ['Mã đơn', order.code],
+            ['Trạng thái hiện tại', (() => {
+                const badge = document.createElement('span');
+                badge.className = 'review-cancel-req-badge';
+                badge.textContent = 'YÊU CẦU HỦY PHÒNG (Chờ duyệt hủy)';
+                return badge;
+            })()],
+            ['Thời điểm yêu cầu hủy', formatSubmittedAt(order.cancelRequestedAt)],
+            ['Lý do xin hủy của người đăng ký', order.cancelRequestReason || '—'],
+            ['Người đăng ký', `${order.fullName} (${order.username})`],
+            ['Đơn vị hoặc lớp', order.unit],
+            ['Điện thoại', order.phone],
+            ['Email', order.email],
+            ...frameRows,
+            ['Mục đích sử dụng ban đầu', order.purpose],
+            ['Đã duyệt trước đó bởi', `${order.reviewedBy || '—'} lúc ${formatSubmittedAt(order.reviewedAt)}`]
+        ];
+
+        for (const [label, value] of detailRows) {
+            const title = document.createElement('dt');
+            title.textContent = label;
+            const description = document.createElement('dd');
+            if (value instanceof Node) {
+                description.append(value);
+            } else {
+                description.textContent = value;
+                if (String(value).includes('\n')) description.style.whiteSpace = 'pre-line';
+            }
+            fields.append(title, description);
+        }
+
+        if (conflictsHeading) conflictsHeading.hidden = true;
+        noConflictsEl.hidden = true;
+        conflictsWrap.hidden = true;
+        currentCanApprove = false;
+        currentConflictCount = 0;
+
+        form.hidden = false;
+        if (pendingActions) pendingActions.hidden = true;
+        if (cancelActions) cancelActions.hidden = false;
+        if (reasonLabel) reasonLabel.textContent = 'Ghi chú phản hồi (bắt buộc khi từ chối yêu cầu hủy)';
+        formStatus.textContent = 'Chấp nhận hủy sẽ chuyển đơn sang Đã hủy và giải phóng khung phòng về trạng thái Trống.';
+        return;
+    }
+
     const frameSummary = frameCheck.blockReason
         ? `${frameCheck.displayStatus} — Không thể duyệt: ${frameCheck.blockReason}`
         : `${frameCheck.displayStatus} (Có thể duyệt)`;
@@ -323,7 +432,7 @@ function renderDetails({ order, conflicts, frameCheck }) {
         ['Đơn vị hoặc lớp', order.unit],
         ['Điện thoại', order.phone],
         ['Email', order.email],
-        ['Phòng – Ngày – Ca', `${order.roomCode} · ${formatDate(order.date)} · ${formatSlot(order)}`],
+        ...frameRows,
         ['Mục đích sử dụng', order.purpose],
         ['Tình trạng phòng hiện tại', frameSummary]
     ];
@@ -337,11 +446,13 @@ function renderDetails({ order, conflicts, frameCheck }) {
             description.append(value);
         } else {
             description.textContent = value;
+            if (String(value).includes('\n')) description.style.whiteSpace = 'pre-line';
         }
         fields.append(title, description);
     }
 
     // Bảng Đối chiếu các đơn trùng khung giờ (khi có >= 2 đơn chờ cùng khung)
+    if (conflictsHeading) conflictsHeading.hidden = false;
     conflictsBody.replaceChildren();
     const hasComparison = rankedGroup.length >= 2;
     noConflictsEl.hidden = hasComparison;
@@ -389,6 +500,9 @@ function renderDetails({ order, conflicts, frameCheck }) {
 
     currentCanApprove = Boolean(frameCheck.canApprove);
     form.hidden = order.status !== 'CHO_DUYET';
+    if (pendingActions) pendingActions.hidden = false;
+    if (cancelActions) cancelActions.hidden = true;
+    if (reasonLabel) reasonLabel.textContent = 'Lý do từ chối (bắt buộc khi từ chối)';
     approveButton.disabled = !currentCanApprove;
     formStatus.textContent = order.status === 'CHO_DUYET' && frameCheck.blockReason
         ? `Không thể duyệt đơn này (${frameCheck.blockReason}). Cán bộ có thể nhập lý do để từ chối.`
@@ -413,79 +527,11 @@ async function openOrder(code) {
         renderDetails(result);
         detail.hidden = false;
         detail.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        if (result.order.status !== 'CHO_DUYET') feedback.textContent = 'Đơn này đã kết thúc xử lý.';
+        if (result.order.status !== 'CHO_DUYET' && result.order.status !== 'YEU_CAU_HUY') {
+            feedback.textContent = 'Đơn này đã kết thúc xử lý.';
+        }
     } catch (error) {
         if (version === selection) feedback.textContent = error.message;
-    }
-}
-
-function renderRoomSchedule(frames) {
-    scheduleList.replaceChildren();
-    scheduleTable.hidden = frames.length === 0;
-    scheduleStatus.textContent = frames.length
-        ? `Hiển thị ${frames.length} khung lịch phòng.`
-        : 'Không tìm thấy khung lịch phòng phù hợp.';
-
-    for (const frame of frames) {
-        const row = scheduleList.insertRow();
-        const roomMeta = [frame.roomType, frame.capacity != null ? `${frame.capacity} người` : null].filter(Boolean).join(' · ');
-        row.insertCell().textContent = roomMeta ? `${frame.roomCode} (${roomMeta})` : frame.roomCode;
-        row.insertCell().textContent = formatDate(frame.date);
-        row.insertCell().textContent = formatSlot(frame);
-        row.insertCell().textContent = frame.note
-            ? `${baseLabels[frame.baseStatus] ?? frame.baseStatus} (${frame.note})`
-            : (baseLabels[frame.baseStatus] ?? frame.baseStatus);
-
-        const statusCell = row.insertCell();
-        const badge = document.createElement('span');
-        badge.className = statusBadgeClass(frame.displayStatus);
-        badge.textContent = frame.expired ? `${frame.displayStatus} (Đã qua giờ)` : frame.displayStatus;
-        statusCell.append(badge);
-
-        const approvedCell = row.insertCell();
-        if (frame.approvedOrder) {
-            const link = document.createElement('a');
-            link.href = `/booking-records.html#${encodeURIComponent(frame.approvedOrder.code)}`;
-            link.textContent = `${frame.approvedOrder.code} · ${frame.approvedOrder.fullName}`;
-            approvedCell.append(link);
-        } else {
-            approvedCell.textContent = '—';
-        }
-
-        const pendingCell = row.insertCell();
-        if (frame.pendingOrders.length) {
-            for (const [index, pending] of frame.pendingOrders.entries()) {
-                if (index > 0) pendingCell.append(document.createElement('br'));
-                const btn = document.createElement('button');
-                btn.type = 'button';
-                btn.textContent = `${pending.fullName} (${pending.code})`;
-                btn.addEventListener('click', () => openOrder(pending.code));
-                pendingCell.append(btn);
-            }
-        } else {
-            pendingCell.textContent = '0 đơn';
-        }
-    }
-}
-
-async function loadRoomSchedule() {
-    const dateInput = scheduleForm.elements.date;
-    if (!dateInput.validity.valid) {
-        scheduleStatus.textContent = 'Ngày sử dụng không hợp lệ.';
-        scheduleTable.hidden = true;
-        return;
-    }
-    scheduleSubmit.disabled = true;
-    scheduleStatus.textContent = 'Đang kiểm tra tình trạng phòng…';
-    try {
-        const query = new URLSearchParams(new FormData(scheduleForm));
-        const frames = await api('/api/reviews/room-schedule?' + query);
-        renderRoomSchedule(frames);
-    } catch (error) {
-        scheduleTable.hidden = true;
-        scheduleStatus.textContent = error.message;
-    } finally {
-        scheduleSubmit.disabled = false;
     }
 }
 
@@ -506,8 +552,10 @@ form.addEventListener('submit', async event => {
     if (decision === 'approve' && !currentCanApprove) return;
 
     const reason = reasonInput.value.trim();
-    if (decision === 'reject' && !reason) {
-        formStatus.textContent = 'Hãy nhập lý do từ chối.';
+    if ((decision === 'reject' || decision === 'reject_cancel') && !reason) {
+        formStatus.textContent = decision === 'reject_cancel'
+            ? 'Hãy nhập lý do từ chối yêu cầu hủy.'
+            : 'Hãy nhập lý do từ chối.';
         reasonInput.focus();
         return;
     }
@@ -516,10 +564,16 @@ form.addEventListener('submit', async event => {
         const confirmMessage = `Đơn ${selectedCode} đang ở vị trí #${currentFifoRank} FIFO. Nếu duyệt đơn này, hệ thống sẽ cấp phòng và tự động TỪ CHỐI ${currentConflictCount} đơn chờ trùng khung giờ còn lại (kèm gửi email thông báo). Bạn có chắc chắn muốn duyệt?`;
         if (!window.confirm(confirmMessage)) return;
     }
+    if (decision === 'approve_cancel') {
+        const confirmMessage = `Xác nhận chấp nhận hủy phòng cho đơn ${selectedCode}? Khung lịch phòng sẽ được giải phóng về trạng thái Trống và gửi email thông báo cho người đăng ký.`;
+        if (!window.confirm(confirmMessage)) return;
+    }
 
     processing = true;
     rejectButton.disabled = true;
     approveButton.disabled = true;
+    if (rejectCancelButton) rejectCancelButton.disabled = true;
+    if (approveCancelButton) approveCancelButton.disabled = true;
     formStatus.textContent = '';
     try {
         const { order, rejectedConflicts } = await api(`/api/reviews/${encodeURIComponent(selectedCode)}`, {
@@ -532,11 +586,17 @@ form.addEventListener('submit', async event => {
         currentFifoRank = 1;
         currentConflictCount = 0;
         detail.hidden = true;
-        const result = decision === 'approve' ? 'Đã duyệt' : 'Đã từ chối';
-        feedback.textContent = `${result} đơn ${order.code}.` +
-            (rejectedConflicts ? ` Đã tự động từ chối ${rejectedConflicts} đơn trùng khung.` : '');
+        if (decision === 'approve_cancel') {
+            feedback.textContent = `Đã chấp nhận hủy đơn ${order.code}. Khung lịch phòng đã được giải phóng về trạng thái Trống.`;
+        } else if (decision === 'reject_cancel') {
+            feedback.textContent = `Đã từ chối yêu cầu hủy của đơn ${order.code}. Đơn giữ nguyên trạng thái Đã duyệt.`;
+        } else {
+            const result = decision === 'approve' ? 'Đã duyệt' : 'Đã từ chối';
+            feedback.textContent = `${result} đơn ${order.code}.` +
+                (rejectedConflicts ? ` Đã tự động từ chối ${rejectedConflicts} đơn trùng khung.` : '');
+        }
         try {
-            const [queue] = await Promise.all([api('/api/reviews'), loadRoomSchedule()]);
+            const queue = await api('/api/reviews');
             renderQueue(queue);
         } catch {
             feedback.textContent += ' Hãy tải lại trang để cập nhật danh sách.';
@@ -547,17 +607,9 @@ form.addEventListener('submit', async event => {
         processing = false;
         rejectButton.disabled = false;
         approveButton.disabled = !currentCanApprove;
+        if (rejectCancelButton) rejectCancelButton.disabled = false;
+        if (approveCancelButton) approveCancelButton.disabled = false;
     }
-});
-
-scheduleForm.addEventListener('submit', event => {
-    event.preventDefault();
-    loadRoomSchedule();
-});
-
-scheduleReset.addEventListener('click', () => {
-    scheduleForm.reset();
-    loadRoomSchedule();
 });
 
 document.getElementById('review-logout').addEventListener('click', async () => {
@@ -577,15 +629,11 @@ async function initialize() {
             showLogin('Chỉ cán bộ được xét duyệt đơn.');
             return;
         }
-        const [queue, slots] = await Promise.all([api('/api/reviews'), api('/api/room-slots')]);
-        for (const slot of slots) {
-            scheduleSlotSelect.add(new Option(`${slot.name} (${slot.startTime}–${slot.endTime})`, slot.code));
-        }
+        const queue = await api('/api/reviews');
         renderQueue(queue);
         access.textContent = '';
         document.getElementById('review-user').textContent = `Cán bộ ${username}`;
         dashboard.hidden = false;
-        await loadRoomSchedule();
     } catch (error) {
         if (loginLink.hidden) access.textContent = error.message;
     }

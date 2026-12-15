@@ -9,7 +9,7 @@ const sessions = new Map();
 const sessionDuration = 8 * 60 * 60 * 1000;
 const cookieName = 'booking_session';
 const cookieOptions = { httpOnly: true, sameSite: 'strict', path: '/' };
-const recordStatuses = new Set(['', 'CHO_DUYET', 'DA_DUYET', 'TU_CHOI', 'DA_HUY']);
+const recordStatuses = new Set(['', 'CHO_DUYET', 'DA_DUYET', 'YEU_CAU_HUY', 'TU_CHOI', 'DA_HUY']);
 const usernamePattern = /^[a-z0-9_]{4,32}$/;
 
 function isStrongPassword(password) {
@@ -82,15 +82,20 @@ function requireUser(req, res, next) {
 
 function requireStaff(req, res, next) {
     if (req.userRole !== 'staff') {
-        return res.status(403).json({ error: 'Chỉ cán bộ được thực hiện chức năng này.' });
+        const isCancelApproved = req.method === 'PATCH' && req.originalUrl.includes('/api/booking-records/') && req.originalUrl.endsWith('/cancel');
+        return res.status(403).json({
+            error: isCancelApproved
+                ? 'Chỉ cán bộ quản lý mới được phép hủy đơn đã duyệt.'
+                : 'Chỉ cán bộ quản lý mới được thực hiện chức năng này.'
+        });
     }
     next();
 }
 
 function validateOrder(body, isValidDate) {
-    const limits = { fullName: 120, phone: 25, email: 254, unit: 120, purpose: 500, roomCode: 100, date: 10, slotCode: 40 };
+    const contactLimits = { fullName: 120, phone: 25, email: 254, unit: 120, purpose: 500 };
     const data = {};
-    for (const [key, maxLength] of Object.entries(limits)) {
+    for (const [key, maxLength] of Object.entries(contactLimits)) {
         const value = body?.[key];
         if (typeof value !== 'string' || !value.trim() || value.length > maxLength) {
             return { error: 'Vui lòng nhập đủ thông tin hợp lệ trên biểu mẫu.' };
@@ -104,9 +109,33 @@ function validateOrder(body, isValidDate) {
     if (!isValidEmail(data.email)) {
         return { error: 'Email không hợp lệ.' };
     }
-    if (!isValidDate(data.date)) {
-        return { error: 'Ngày sử dụng không hợp lệ.' };
+
+    const rawItems = Array.isArray(body?.items)
+        ? body.items
+        : [{ roomCode: body?.roomCode, date: body?.date, slotCode: body?.slotCode }];
+
+    if (!rawItems.length || rawItems.length > 20) {
+        return { error: 'Vui lòng chọn từ 1 đến 20 khung phòng, ngày và ca hợp lệ.' };
     }
+
+    const items = [];
+    for (const raw of rawItems) {
+        const roomCode = typeof raw?.roomCode === 'string' ? raw.roomCode.trim() : '';
+        const date = typeof raw?.date === 'string' ? raw.date.trim() : '';
+        const slotCode = typeof raw?.slotCode === 'string' ? raw.slotCode.trim() : '';
+        if (!roomCode || roomCode.length > 100 || !date || date.length > 10 || !slotCode || slotCode.length > 40) {
+            return { error: 'Vui lòng nhập đủ thông tin hợp lệ trên biểu mẫu.' };
+        }
+        if (!isValidDate(date)) {
+            return { error: 'Ngày sử dụng không hợp lệ.' };
+        }
+        items.push({ roomCode, date, slotCode });
+    }
+
+    data.items = items;
+    data.roomCode = items[0].roomCode;
+    data.date = items[0].date;
+    data.slotCode = items[0].slotCode;
     return { data };
 }
 
@@ -241,6 +270,15 @@ function registerBookingRoutes(app, isValidDate) {
         if (result.error) return res.status(result.status).json({ error: result.error });
         return res.json(result.order);
     });
+    app.patch('/api/bookings/:code/request-cancel', requireUser, (req, res) => {
+        const { reason } = req.body ?? {};
+        if (typeof reason !== 'string' || !reason.trim() || reason.length > 500) {
+            return res.status(400).json({ error: 'Vui lòng nhập lý do xin hủy phòng (tối đa 500 ký tự).' });
+        }
+        const result = bookings.requestCancelApprovedOrder(req.userId, req.params.code.trim(), reason.trim());
+        if (result.error) return res.status(result.status).json({ error: result.error });
+        return res.json(result);
+    });
 
     app.use('/api/booking-records', requireUser, requireStaff);
     app.get('/api/booking-records', (req, res) => {
@@ -299,14 +337,19 @@ function registerBookingRoutes(app, isValidDate) {
     });
     app.patch('/api/reviews/:code', (req, res) => {
         const { decision, reason } = req.body ?? {};
-        if (decision !== 'approve' && decision !== 'reject') {
-            return res.status(400).json({ error: 'Hãy chọn duyệt hoặc từ chối.' });
+        const validDecisions = new Set(['approve', 'reject', 'approve_cancel', 'reject_cancel']);
+        if (!validDecisions.has(decision)) {
+            return res.status(400).json({ error: 'Hãy chọn thao tác xử lý hợp lệ.' });
         }
-        if (decision === 'reject' && (typeof reason !== 'string' || !reason.trim() || reason.length > 500)) {
-            return res.status(400).json({ error: 'Hãy nhập lý do từ chối (tối đa 500 ký tự).' });
+        const needsReason = decision === 'reject' || decision === 'reject_cancel';
+        if (needsReason && (typeof reason !== 'string' || !reason.trim() || reason.length > 500)) {
+            const msg = decision === 'reject_cancel'
+                ? 'Hãy nhập lý do từ chối yêu cầu hủy (tối đa 500 ký tự).'
+                : 'Hãy nhập lý do từ chối (tối đa 500 ký tự).';
+            return res.status(400).json({ error: msg });
         }
         try {
-            const result = bookings.reviewOrder(req.userId, req.params.code, decision, decision === 'reject' ? reason.trim() : null);
+            const result = bookings.reviewOrder(req.userId, req.params.code, decision, needsReason ? reason.trim() : null);
             if (result.error) return res.status(result.status).json({ error: result.error });
             return res.json(result);
         } catch (error) {

@@ -30,10 +30,7 @@
         const url = new URL(href, location.origin);
         const currentPath = location.pathname === '/index.html' ? '/' : location.pathname;
         const targetPath = url.pathname === '/index.html' ? '/' : url.pathname;
-        if (url.hash) {
-            return currentPath === targetPath && location.hash === url.hash;
-        }
-        return currentPath === targetPath && !(targetPath === '/booking.html' && location.hash === '#my-requests');
+        return currentPath === targetPath;
     }
 
     function createNavLink(label, href) {
@@ -74,14 +71,13 @@
         } else if (isApplicant) {
             links = [
                 ['Trang chủ', '/'],
-                ['Tra cứu phòng', '/search-room.html'],
-                ['Đăng ký phòng', '/booking.html'],
-                ['Đơn của tôi', '/booking.html#my-requests']
+                ['Tra cứu phòng & Đăng ký', '/search-room.html'],
+                ['Đơn của tôi', '/booking.html']
             ];
         } else {
             links = [
                 ['Trang chủ', '/'],
-                ['Tra cứu phòng', '/search-room.html'],
+                ['Tra cứu phòng & Đăng ký', '/search-room.html'],
                 ['Đăng nhập', '/login.html']
             ];
         }

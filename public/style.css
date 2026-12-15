@@ -21,20 +21,20 @@ body {
 
 .navbar {
     width: 100%;
-    background-color: #005A58;
+    background-color: #005A43;
     display: flex;
     justify-content: space-between;
     align-items: center;
     gap: 16px;
     padding: 8px 2%;
-    border-bottom: 3px solid #0b4644;
+    border-bottom: 3px solid #004433;
     position: fixed;
     top: 0;
     left: 0;
     z-index: 1000;
 }
 .home-page {
-    padding-top: 78px;
+    padding-top: 80px;
 }
 
 /* Cụm Logo thương hiệu SVG bên trái */
@@ -42,7 +42,7 @@ body {
 .brand-logo {
     display: inline-flex;
     align-items: center;
-    gap: 10px;
+    gap: 11px;
     text-decoration: none;
     flex-shrink: 0;
 }
@@ -59,7 +59,8 @@ body {
     line-height: 1.2;
 }
 
-.brand-title {
+.brand-title,
+.brand-logo-title {
     color: #FFFFFF;
     font-size: 15.5px;
     font-weight: 800;
@@ -67,13 +68,24 @@ body {
     white-space: nowrap;
 }
 
-.brand-subtitle {
+.brand-subtitle,
+.brand-logo-subtitle {
     color: #FFB800;
     font-size: 10.5px;
     font-weight: 700;
-    letter-spacing: 0.9px;
+    letter-spacing: 0.04em;
     white-space: nowrap;
     margin-top: 2px;
+}
+
+.brand-logo--light .brand-title,
+.brand-logo--light .brand-logo-title {
+    color: #005A43;
+}
+
+.brand-logo--light .brand-subtitle,
+.brand-logo--light .brand-logo-subtitle {
+    color: #D97706;
 }
 
 .login-brand-logo {
@@ -331,7 +343,7 @@ main {
 
 
 .login-banner {
-    background-color: #005A58;
+    background-color: #005A43;
     position: relative;
     display: flex;
     flex-direction: column;
@@ -832,8 +844,10 @@ main {
 
 #review-form[hidden],
 #record-fields[hidden],
-#order-detail-fields[hidden] {
-    display: none;
+#record-cancel-form[hidden],
+#order-detail-fields[hidden],
+.is-hidden {
+    display: none !important;
 }
 
 .booking-row-actions {
@@ -1432,6 +1446,325 @@ body.modal-open {
     white-space: nowrap;
 }
 
+/* =================================
+   PHASE 4: ĐƠN CỦA TÔI TOÀN MÀN HÌNH, LINK ĐỐI CHIẾU & GỢI Ý MÃ PHÒNG
+================================= */
+
+.sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    border: 0;
+}
+
+.orders-page-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    margin-bottom: 18px;
+}
+
+.orders-page-header h1 {
+    margin-bottom: 0;
+    text-align: left;
+}
+
+.orders-new-btn {
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    white-space: nowrap;
+}
+
+.orders-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 12px;
+}
+
+.orders-search-wrap {
+    flex: 1 1 240px;
+    max-width: 340px;
+}
+
+.orders-search-wrap input {
+    width: 100%;
+    padding: 10px 14px;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    font-size: 14.5px;
+    background: #FFFFFF;
+}
+
+.orders-purpose-cell,
+.orders-note-cell {
+    text-align: left;
+    min-width: 180px;
+}
+
+.review-detail-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 10px;
+}
+
+.review-detail-header h2 {
+    margin-bottom: 0;
+}
+
+.review-search-link {
+    display: inline-block;
+    padding: 8px 14px;
+    border-radius: 6px;
+    border: 1px solid #005A43;
+    background: #eef7f5;
+    color: #005A43;
+    font-size: 14px;
+    font-weight: 700;
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+.review-search-link:hover {
+    background: #005A43;
+    color: #FFFFFF;
+}
+
+.room-code-hint {
+    margin-top: 8px;
+    padding: 8px 12px;
+    border-radius: 6px;
+    background: #FEF3C7;
+    color: #92400E;
+    border: 1px solid #FDE68A;
+    font-size: 13.5px;
+    font-weight: 600;
+}
+
+.room-code-hint[hidden] {
+    display: none;
+}
+
+/* =================================
+   PHASE 5: ĐĂNG KÝ NHIỀU PHÒNG (NHIEU_PHONG) & YÊU CẦU HỦY PHÒNG (YEU_CAU_HUY)
+================================= */
+
+body.has-selection-bar {
+    padding-bottom: 92px;
+}
+
+.room-slot-action {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 6px;
+}
+
+.slot-select-btn {
+    padding: 6px 10px;
+    border-radius: 6px;
+    border: 1px dashed #005A43;
+    background: #ffffff;
+    color: #005A43;
+    font-size: 12.5px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 0.2s, color 0.2s, border-color 0.2s;
+}
+
+.slot-select-btn:hover {
+    background: #eef7f5;
+}
+
+.slot-select-btn.is-selected {
+    border-style: solid;
+    background: #005A43;
+    color: #ffffff;
+}
+
+.floating-selection-bar {
+    position: fixed;
+    left: 50%;
+    bottom: 18px;
+    transform: translateX(-50%);
+    z-index: 900;
+    width: min(960px, calc(100vw - 28px));
+    background: #0f172a;
+    color: #ffffff;
+    border: 2px solid #FFB800;
+    border-radius: 12px;
+    padding: 12px 18px;
+    box-shadow: 0 14px 32px rgba(15, 23, 42, 0.35);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+}
+
+.floating-selection-bar[hidden] {
+    display: none !important;
+}
+
+.floating-selection-info {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+}
+
+.floating-selection-info strong {
+    color: #FFB800;
+    font-size: 14.5px;
+}
+
+.floating-selection-summary {
+    font-size: 13px;
+    color: #e2e8f0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.floating-selection-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+}
+
+.floating-selection-actions .modal-secondary-btn {
+    background: transparent;
+    color: #ffffff;
+    border-color: rgba(255, 255, 255, 0.35);
+}
+
+.floating-selection-actions .modal-secondary-btn:hover {
+    background: rgba(255, 255, 255, 0.12);
+}
+
+.qb-single-fields {
+    display: contents;
+}
+
+.qb-single-fields[hidden],
+#qb-multi-fields[hidden],
+#review-pending-actions[hidden],
+#review-cancel-actions[hidden] {
+    display: none !important;
+}
+
+.multi-items-list {
+    margin: 6px 0 0;
+    padding: 10px 14px 10px 28px;
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    max-height: 150px;
+    overflow-y: auto;
+    font-size: 13.5px;
+    color: #1e293b;
+}
+
+.multi-items-list li {
+    margin-bottom: 4px;
+}
+
+.multi-items-list li:last-child {
+    margin-bottom: 0;
+}
+
+.multi-order-tag {
+    margin-top: 4px;
+    display: inline-block;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: #e0f2fe;
+    color: #0369a1;
+    font-size: 11.5px;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.multi-cell-line {
+    padding: 2px 0;
+    border-bottom: 1px dashed #e2e8f0;
+    font-size: 13.5px;
+}
+
+.multi-cell-line:last-child {
+    border-bottom: none;
+}
+
+.slot-pill-cancel-req {
+    background: #F3E8FF;
+    color: #7E22CE;
+    border: 1px solid #D8B4FE;
+}
+
+.cancel-request-btn {
+    padding: 8px 14px;
+    border: none;
+    border-radius: 6px;
+    background: #EA580C;
+    color: #FFFFFF;
+    font-size: 13.5px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.cancel-request-btn:hover {
+    background: #C2410C;
+}
+
+.cancel-request-btn:disabled {
+    opacity: 0.65;
+    cursor: not-allowed;
+}
+
+.order-action-note {
+    font-size: 12.5px;
+    color: #64748b;
+    font-style: italic;
+}
+
+.review-cancel-req-badge {
+    display: inline-block;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: #F3E8FF;
+    color: #7E22CE;
+    border: 1px solid #C084FC;
+    font-size: 12px;
+    font-weight: 800;
+    white-space: nowrap;
+}
+
+.review-row-cancel-req {
+    background-color: #faf5ff;
+}
+
+.review-cancel-reason-preview {
+    text-align: left;
+    font-size: 13px;
+    color: #581c87;
+    max-width: 240px;
+}
+
 @media (max-width: 768px) {
     .navbar {
         flex-wrap: wrap;
@@ -1442,8 +1775,8 @@ body.modal-open {
 
     .brand-icon,
     .brand-logo-icon {
-        width: 34px;
-        height: 34px;
+        width: 36px;
+        height: 36px;
     }
 
     .room-card-grid {
@@ -1456,21 +1789,43 @@ body.modal-open {
     }
 
     .room-slot-action,
-    .slot-book-btn {
+    .slot-book-btn,
+    .slot-select-btn {
         width: 100%;
+    }
+
+    .floating-selection-bar {
+        flex-direction: column;
+        align-items: stretch;
+        bottom: 10px;
+        padding: 12px 14px;
+    }
+
+    .floating-selection-summary {
+        white-space: normal;
+    }
+
+    .floating-selection-actions {
+        width: 100%;
+    }
+
+    .floating-selection-actions button {
+        flex: 1;
     }
 
     .quick-booking-grid {
         grid-template-columns: 1fr;
     }
 
-    .brand-title {
+    .brand-title,
+    .brand-logo-title {
         font-size: 13.5px;
     }
 
-    .brand-subtitle {
+    .brand-subtitle,
+    .brand-logo-subtitle {
         font-size: 9.5px;
-        letter-spacing: 0.5px;
+        letter-spacing: 0.03em;
     }
 
     .logo {

@@ -14,7 +14,14 @@ const cancelStatus = document.getElementById('record-cancel-status');
 const cancelSubmit = cancelForm.querySelector('button[type="submit"]');
 const submit = form.querySelector('button[type="submit"]');
 
-const statuses = { CHO_DUYET: 'Chờ duyệt', DA_DUYET: 'Đã duyệt', TU_CHOI: 'Từ chối', DA_HUY: 'Đã hủy' };
+const statuses = {
+    CHO_DUYET: 'Chờ duyệt',
+    DA_DUYET: 'Đã duyệt',
+    YEU_CAU_HUY: 'Chờ duyệt hủy',
+    TU_CHOI_HUY: 'Từ chối yêu cầu hủy',
+    TU_CHOI: 'Từ chối',
+    DA_HUY: 'Đã hủy'
+};
 const cancelRoleLabels = {
     NGUOI_DANG_KY: 'Người đăng ký',
     QUAN_LY: 'Cán bộ quản lý (Phòng KHĐT-KT)'
@@ -33,6 +40,9 @@ let currentRecordCode = null;
 const formatDate = value => value.split('-').reverse().join('/');
 const formatTime = value => vietnamTime.format(new Date(value));
 const formatSlot = entry => `${entry.slotName} (${entry.startTime}–${entry.endTime})`;
+const getRecordItems = record => Array.isArray(record.items) && record.items.length
+    ? record.items
+    : [{ roomCode: record.roomCode, date: record.date, slotCode: record.slotCode, slotName: record.slotName, startTime: record.startTime, endTime: record.endTime }];
 
 async function request(path, options) {
     const response = await fetch('/api/booking-records' + path, options);
@@ -49,35 +59,81 @@ async function request(path, options) {
 function renderRows(records) {
     rows.replaceChildren();
     for (const record of records) {
+        const items = getRecordItems(record);
         const row = rows.insertRow();
+        const codeCell = row.insertCell();
         const link = document.createElement('a');
         link.href = '#' + encodeURIComponent(record.code);
         link.textContent = record.code;
-        row.insertCell().append(link);
-        for (const value of [
-            record.fullName, record.roomCode, formatDate(record.date), formatSlot(record),
-            formatTime(record.submittedAt), statuses[record.status]
-        ]) {
-            row.insertCell().textContent = value;
+        codeCell.append(link);
+        if (items.length > 1) {
+            const multiTag = document.createElement('div');
+            multiTag.className = 'multi-order-tag';
+            multiTag.textContent = `Nhiều phòng (${items.length} khung)`;
+            codeCell.append(multiTag);
         }
+
+        row.insertCell().textContent = record.fullName;
+
+        const roomCell = row.insertCell();
+        const dateCell = row.insertCell();
+        const slotCell = row.insertCell();
+        if (items.length === 1) {
+            roomCell.textContent = items[0].roomCode;
+            dateCell.textContent = formatDate(items[0].date);
+            slotCell.textContent = formatSlot(items[0]);
+        } else {
+            for (const item of items) {
+                const rLine = document.createElement('div');
+                rLine.className = 'multi-cell-line';
+                rLine.textContent = item.roomCode;
+                roomCell.append(rLine);
+
+                const dLine = document.createElement('div');
+                dLine.className = 'multi-cell-line';
+                dLine.textContent = formatDate(item.date);
+                dateCell.append(dLine);
+
+                const sLine = document.createElement('div');
+                sLine.className = 'multi-cell-line';
+                sLine.textContent = formatSlot(item);
+                slotCell.append(sLine);
+            }
+        }
+
+        row.insertCell().textContent = formatTime(record.submittedAt);
+        row.insertCell().textContent = statuses[record.status] ?? record.status;
     }
     table.hidden = records.length === 0;
     resultStatus.textContent = records.length ? `Tìm thấy ${records.length} hồ sơ.` : 'Không tìm thấy hồ sơ phù hợp.';
 }
 
 function renderDetail(record) {
+    const items = getRecordItems(record);
+    const frameRows = items.length > 1
+        ? [
+            ['Số khung phòng / ca', `${items.length} khung`],
+            ['Danh sách khung đăng ký', items.map((item, idx) => `${idx + 1}. ${item.roomCode} · ${formatDate(item.date)} · ${formatSlot(item)}`).join('\n')]
+        ]
+        : [
+            ['Phòng', items[0].roomCode],
+            ['Ngày sử dụng', formatDate(items[0].date)],
+            ['Ca', formatSlot(items[0])]
+        ];
     const values = [
         ['Mã đơn', record.code],
         ['Loại đăng ký', registrationTypeLabels[record.registrationType] ?? record.registrationType ?? 'Một phòng'],
         ['Người đăng ký', `${record.fullName} (${record.username})`],
         ['Điện thoại', record.phone], ['Email', record.email], ['Đơn vị hoặc lớp', record.unit],
-        ['Mục đích', record.purpose], ['Phòng', record.roomCode], ['Ngày sử dụng', formatDate(record.date)],
-        ['Ca', formatSlot(record)], ['Thời điểm gửi', formatTime(record.submittedAt)], ['Trạng thái', statuses[record.status]]
+        ['Mục đích', record.purpose], ...frameRows, ['Thời điểm gửi', formatTime(record.submittedAt)], ['Trạng thái', statuses[record.status] ?? record.status]
     ];
     if (record.reviewedBy) values.push(['Người xử lý', record.reviewedBy]);
     if (record.reviewedAt) values.push(['Thời điểm xử lý', formatTime(record.reviewedAt)]);
     if (record.rejectionReason) values.push(['Lý do từ chối', record.rejectionReason]);
     if (record.approvedOrderCode) values.push(['Mã đơn được cấp phòng', record.approvedOrderCode]);
+    if (record.cancelRequestedAt) values.push(['Thời điểm yêu cầu hủy', formatTime(record.cancelRequestedAt)]);
+    if (record.cancelRequestReason) values.push(['Lý do xin hủy', record.cancelRequestReason]);
+    if (record.cancelRejectNote) values.push(['Phản hồi từ chối yêu cầu hủy', record.cancelRejectNote]);
     if (record.cancelledBy) values.push(['Người hủy', record.cancelledBy]);
     if (record.cancelledByRole) values.push(['Vai trò người hủy', cancelRoleLabels[record.cancelledByRole] ?? record.cancelledByRole]);
     if (record.cancelledAt) values.push(['Thời điểm hủy', formatTime(record.cancelledAt)]);
@@ -97,6 +153,7 @@ function renderDetail(record) {
         term.textContent = label;
         const description = document.createElement('dd');
         description.textContent = value;
+        if (String(value).includes('\n')) description.style.whiteSpace = 'pre-line';
         fields.append(term, description);
     }
     fields.hidden = false;
@@ -104,7 +161,9 @@ function renderDetail(record) {
     currentRecordCode = record.code;
     cancelForm.reset();
     cancelStatus.textContent = '';
-    cancelForm.hidden = !record.canCancel;
+    const allowCancel = record.status === 'DA_DUYET' && Boolean(record.canCancel);
+    cancelForm.hidden = !allowCancel;
+    cancelForm.style.display = allowCancel ? '' : 'none';
 }
 
 async function openDetail() {

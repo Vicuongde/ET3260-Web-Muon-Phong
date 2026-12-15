@@ -7,6 +7,21 @@ const frameStatus = document.getElementById('frame-status');
 const history = document.getElementById('booking-history');
 const historyTable = document.getElementById('history-table');
 const historyStatus = document.getElementById('history-status');
+const ordersFilterBar = document.getElementById('orders-status-filters');
+const ordersSearchInput = document.getElementById('orders-search');
+const countAllEl = document.getElementById('orders-count-all');
+const countPendingEl = document.getElementById('orders-count-pending');
+const countApprovedEl = document.getElementById('orders-count-approved');
+const countCancelReqEl = document.getElementById('orders-count-cancel-req');
+const countRejectedEl = document.getElementById('orders-count-rejected');
+const countCancelledEl = document.getElementById('orders-count-cancelled');
+const cancelReqModal = document.getElementById('cancel-request-modal');
+const cancelReqSubtitle = document.getElementById('cancel-req-subtitle');
+const cancelReqForm = document.getElementById('cancel-request-form');
+const cancelReqReason = document.getElementById('cancel-request-reason');
+const cancelReqError = document.getElementById('cancel-request-error');
+const cancelReqSubmit = document.getElementById('cancel-request-submit');
+const cancelReqClose = document.getElementById('cancel-request-close');
 const orderDetail = document.getElementById('order-detail');
 const orderDetailStatus = document.getElementById('order-detail-status');
 const orderDetailFields = document.getElementById('order-detail-fields');
@@ -25,7 +40,13 @@ const submissionStatus = document.getElementById('submission-status');
 const submitButton = form.querySelector('button[type="submit"]');
 const frameFields = ['roomCode', 'date', 'slotCode'];
 const frameLabels = { TRONG: 'Trống (TRONG)', CO_LICH_CO_DINH: 'Có lịch cố định', KHONG_KHA_DUNG: 'Không khả dụng' };
-const orderLabels = { CHO_DUYET: 'Chờ duyệt', DA_DUYET: 'Đã duyệt', DA_HUY: 'Đã hủy', TU_CHOI: 'Từ chối' };
+const orderLabels = {
+    CHO_DUYET: 'Chờ duyệt',
+    DA_DUYET: 'Đã duyệt',
+    YEU_CAU_HUY: 'Chờ duyệt hủy',
+    DA_HUY: 'Đã hủy',
+    TU_CHOI: 'Từ chối'
+};
 const cancelRoleLabels = {
     NGUOI_DANG_KY: 'Người đăng ký',
     QUAN_LY: 'Cán bộ quản lý (Phòng KHĐT-KT)'
@@ -38,12 +59,18 @@ const timeFormat = new Intl.DateTimeFormat('vi-VN', {
     timeZone: 'Asia/Ho_Chi_Minh', dateStyle: 'short', timeStyle: 'short'
 });
 let options;
+let allMyOrders = [];
+let activeOrderStatusFilter = '';
 let currentProfile = null;
 let activeDetailCode = null;
+let activeCancelReqOrder = null;
 let detailAbortController;
 
 const displayDate = date => date.split('-').reverse().join('/');
 const displaySlot = (name, start, end) => `${name} (${start}–${end})`;
+const getOrderItems = order => Array.isArray(order.items) && order.items.length
+    ? order.items
+    : [{ roomCode: order.roomCode, date: order.date, slotCode: order.slotCode, slotName: order.slotName, startTime: order.startTime, endTime: order.endTime }];
 
 function showLogin() {
     const next = location.hash === '#my-requests' ? '?next=orders' : '';
@@ -155,6 +182,17 @@ async function loadCaptcha() {
 
 function renderOrderDetail(order) {
     orderDetailFields.replaceChildren();
+    const items = getOrderItems(order);
+    const frameRows = items.length > 1
+        ? [
+            ['Số khung phòng / ca', `${items.length} khung`],
+            ['Danh sách khung đăng ký', items.map((item, idx) => `${idx + 1}. ${item.roomCode} · ${displayDate(item.date)} · ${displaySlot(item.slotName, item.startTime, item.endTime)}`).join('\n')]
+        ]
+        : [
+            ['Phòng', items[0].roomCode],
+            ['Ngày sử dụng', displayDate(items[0].date)],
+            ['Ca sử dụng', displaySlot(items[0].slotName, items[0].startTime, items[0].endTime)]
+        ];
     const rows = [
         ['Mã đơn', order.code],
         ['Loại đăng ký', registrationTypeLabels[order.registrationType] ?? order.registrationType ?? 'Một phòng'],
@@ -163,9 +201,7 @@ function renderOrderDetail(order) {
         ['Số điện thoại', order.phone],
         ['Email', order.email],
         ['Đơn vị hoặc lớp', order.unit],
-        ['Phòng', order.roomCode],
-        ['Ngày sử dụng', displayDate(order.date)],
-        ['Ca sử dụng', displaySlot(order.slotName, order.startTime, order.endTime)],
+        ...frameRows,
         ['Mục đích sử dụng', order.purpose],
         ['Thời điểm gửi', timeFormat.format(new Date(order.submittedAt))]
     ];
@@ -189,6 +225,15 @@ function renderOrderDetail(order) {
     if (order.approvedOrderCode) {
         rows.push(['Mã đơn được cấp phòng', order.approvedOrderCode]);
     }
+    if (order.cancelRequestedAt) {
+        rows.push(['Thời điểm yêu cầu hủy', timeFormat.format(new Date(order.cancelRequestedAt))]);
+    }
+    if (order.cancelRequestReason) {
+        rows.push(['Lý do xin hủy', order.cancelRequestReason]);
+    }
+    if (order.cancelRejectNote) {
+        rows.push(['Phản hồi từ chối hủy của cán bộ', order.cancelRejectNote]);
+    }
     if (order.cancelledBy || order.cancelledAt) {
         rows.push(['Người hủy', order.cancelledBy ?? '—']);
         if (order.cancelledByRole) {
@@ -207,6 +252,7 @@ function renderOrderDetail(order) {
         term.textContent = label;
         const desc = document.createElement('dd');
         desc.textContent = value;
+        if (String(value).includes('\n')) desc.style.whiteSpace = 'pre-line';
         orderDetailFields.append(term, desc);
     }
     orderDetailFields.hidden = false;
@@ -235,28 +281,150 @@ async function openOrderDetail(code) {
     }
 }
 
-function renderHistory(orders) {
-    history.replaceChildren();
-    historyTable.hidden = orders.length === 0;
-    historyStatus.textContent = orders.length ? '' : 'Bạn chưa có đơn.';
-    for (const order of orders) {
-        const row = history.insertRow();
-        addCells(row, [
-            order.code, `${order.roomCode} · ${displayDate(order.date)} · ${displaySlot(order.slotName, order.startTime, order.endTime)}`,
-            orderLabels[order.status] ?? order.status
-        ]);
+function orderStatusBadgeClass(status) {
+    if (status === 'DA_DUYET') return 'slot-status-pill slot-pill-available';
+    if (status === 'CHO_DUYET') return 'slot-status-pill slot-pill-pending';
+    if (status === 'YEU_CAU_HUY') return 'slot-status-pill slot-pill-cancel-req';
+    if (status === 'TU_CHOI') return 'slot-status-pill slot-pill-busy';
+    return 'slot-status-pill slot-pill-closed';
+}
 
+function updateOrderFilterCounts() {
+    if (!countAllEl) return;
+    countAllEl.textContent = String(allMyOrders.length);
+    countPendingEl.textContent = String(allMyOrders.filter(o => o.status === 'CHO_DUYET').length);
+    countApprovedEl.textContent = String(allMyOrders.filter(o => o.status === 'DA_DUYET').length);
+    if (countCancelReqEl) countCancelReqEl.textContent = String(allMyOrders.filter(o => o.status === 'YEU_CAU_HUY').length);
+    countRejectedEl.textContent = String(allMyOrders.filter(o => o.status === 'TU_CHOI').length);
+    countCancelledEl.textContent = String(allMyOrders.filter(o => o.status === 'DA_HUY').length);
+}
+
+function renderFilteredHistory() {
+    const keyword = (ordersSearchInput?.value ?? '').trim().toUpperCase();
+    const visibleOrders = allMyOrders.filter(order => {
+        if (activeOrderStatusFilter && order.status !== activeOrderStatusFilter) return false;
+        if (keyword) {
+            const items = getOrderItems(order);
+            const matchCode = order.code.toUpperCase().includes(keyword);
+            const matchRoom = items.some(item => item.roomCode.toUpperCase().includes(keyword));
+            if (!matchCode && !matchRoom) return false;
+        }
+        return true;
+    });
+
+    history.replaceChildren();
+    historyTable.hidden = visibleOrders.length === 0;
+    if (allMyOrders.length === 0) {
+        historyStatus.textContent = 'Bạn chưa có đơn đăng ký nào. Bấm "+ Đăng ký phòng mới" để tra cứu và đặt phòng.';
+    } else if (visibleOrders.length === 0) {
+        historyStatus.textContent = 'Không tìm thấy đơn phù hợp với bộ lọc hiện tại.';
+    } else {
+        historyStatus.textContent = `Hiển thị ${visibleOrders.length} / ${allMyOrders.length} đơn đăng ký.`;
+    }
+
+    for (const order of visibleOrders) {
+        const items = getOrderItems(order);
+        const row = history.insertRow();
+
+        const codeCell = row.insertCell();
+        const codeStrong = document.createElement('strong');
+        codeStrong.textContent = order.code;
+        codeCell.append(codeStrong);
+        if (items.length > 1) {
+            const multiTag = document.createElement('div');
+            multiTag.className = 'multi-order-tag';
+            multiTag.textContent = `Nhiều phòng (${items.length} khung)`;
+            codeCell.append(multiTag);
+        }
+
+        const roomCell = row.insertCell();
+        const dateCell = row.insertCell();
+        const slotCell = row.insertCell();
+        if (items.length === 1) {
+            roomCell.textContent = items[0].roomCode;
+            dateCell.textContent = displayDate(items[0].date);
+            slotCell.textContent = displaySlot(items[0].slotName, items[0].startTime, items[0].endTime);
+        } else {
+            for (const item of items) {
+                const rLine = document.createElement('div');
+                rLine.className = 'multi-cell-line';
+                rLine.textContent = item.roomCode;
+                roomCell.append(rLine);
+
+                const dLine = document.createElement('div');
+                dLine.className = 'multi-cell-line';
+                dLine.textContent = displayDate(item.date);
+                dateCell.append(dLine);
+
+                const sLine = document.createElement('div');
+                sLine.className = 'multi-cell-line';
+                sLine.textContent = displaySlot(item.slotName, item.startTime, item.endTime);
+                slotCell.append(sLine);
+            }
+        }
+
+        const purposeCell = row.insertCell();
+        purposeCell.className = 'orders-purpose-cell';
+        purposeCell.textContent = order.purpose;
+
+        row.insertCell().textContent = timeFormat.format(new Date(order.submittedAt));
+
+        const statusCell = row.insertCell();
+        const badge = document.createElement('span');
+        badge.className = orderStatusBadgeClass(order.status);
+        badge.textContent = orderLabels[order.status] ?? order.status;
+        statusCell.append(badge);
+
+        const noteCell = row.insertCell();
+        noteCell.className = 'orders-note-cell';
+        let hasNote = false;
+        if (order.reviewedAt) {
+            const reviewNote = document.createElement('p');
+            reviewNote.className = 'booking-history-note';
+            reviewNote.textContent = order.status === 'DA_HUY'
+                ? `Đã duyệt trước đó bởi ${order.reviewedBy} lúc ${timeFormat.format(new Date(order.reviewedAt))}`
+                : `${order.reviewedBy} xử lý lúc ${timeFormat.format(new Date(order.reviewedAt))}`;
+            noteCell.append(reviewNote);
+            hasNote = true;
+        }
         if (order.rejectionReason) {
             const reason = document.createElement('p');
             reason.className = 'booking-history-note';
             reason.textContent = `Lý do từ chối: ${order.rejectionReason}`;
-            row.cells[2].append(reason);
+            noteCell.append(reason);
+            hasNote = true;
+        }
+        if (order.status === 'YEU_CAU_HUY' && order.cancelRequestReason) {
+            const cancelReqNote = document.createElement('p');
+            cancelReqNote.className = 'booking-history-note';
+            cancelReqNote.textContent = `Lý do xin hủy: ${order.cancelRequestReason}`;
+            noteCell.append(cancelReqNote);
+            hasNote = true;
+        }
+        if (order.status === 'DA_DUYET' && order.cancelRejectNote) {
+            const rejectCancelNote = document.createElement('p');
+            rejectCancelNote.className = 'booking-history-note';
+            rejectCancelNote.textContent = `Phòng KHĐT-KT từ chối yêu cầu hủy: ${order.cancelRejectNote}`;
+            noteCell.append(rejectCancelNote);
+            hasNote = true;
+        }
+        if (order.cancelledAt) {
+            const cancelNote = document.createElement('p');
+            cancelNote.className = 'booking-history-note';
+            const roleText = order.cancelledByRole ? ` (${cancelRoleLabels[order.cancelledByRole] ?? order.cancelledByRole})` : '';
+            cancelNote.textContent = `${order.cancelledBy}${roleText} hủy lúc ${timeFormat.format(new Date(order.cancelledAt))}`;
+            noteCell.append(cancelNote);
+            hasNote = true;
         }
         if (order.status === 'DA_HUY' && order.cancellationReason) {
             const reason = document.createElement('p');
             reason.className = 'booking-history-note';
             reason.textContent = `Lý do hủy: ${order.cancellationReason}`;
-            row.cells[2].append(reason);
+            noteCell.append(reason);
+            hasNote = true;
+        }
+        if (!hasNote) {
+            noteCell.textContent = order.status === 'CHO_DUYET' ? 'Đang chờ Phòng KHĐT-KT xét duyệt' : '—';
         }
 
         const action = row.insertCell();
@@ -270,30 +438,51 @@ function renderHistory(orders) {
         buttons.append(detailButton);
 
         if (order.status === 'CHO_DUYET') {
-            const cancelButton = document.createElement('button');
-            cancelButton.type = 'button';
-            cancelButton.textContent = 'Hủy đơn';
-            cancelButton.addEventListener('click', () => cancelOrder(order, cancelButton));
-            buttons.append(cancelButton);
+            const pendingNote = document.createElement('span');
+            pendingNote.className = 'order-action-note';
+            pendingNote.textContent = 'Đang chờ cán bộ xét duyệt';
+            buttons.append(pendingNote);
+        } else if (order.status === 'DA_DUYET') {
+            const reqCancelBtn = document.createElement('button');
+            reqCancelBtn.type = 'button';
+            reqCancelBtn.className = 'cancel-request-btn';
+            reqCancelBtn.textContent = 'Yêu cầu hủy phòng';
+            reqCancelBtn.addEventListener('click', () => openCancelRequestModal(order));
+            buttons.append(reqCancelBtn);
+        } else if (order.status === 'YEU_CAU_HUY') {
+            const waitingCancelNote = document.createElement('span');
+            waitingCancelNote.className = 'order-action-note';
+            waitingCancelNote.textContent = 'Đang chờ cán bộ duyệt hủy';
+            buttons.append(waitingCancelNote);
         }
         action.append(buttons);
-
-        if (order.reviewedAt) {
-            const reviewNote = document.createElement('p');
-            reviewNote.className = 'booking-history-note';
-            reviewNote.textContent = order.status === 'DA_HUY'
-                ? `Đã duyệt trước đó bởi ${order.reviewedBy} lúc ${timeFormat.format(new Date(order.reviewedAt))}`
-                : `${order.reviewedBy} xử lý lúc ${timeFormat.format(new Date(order.reviewedAt))}`;
-            action.append(reviewNote);
-        }
-        if (order.cancelledAt) {
-            const cancelNote = document.createElement('p');
-            cancelNote.className = 'booking-history-note';
-            const roleText = order.cancelledByRole ? ` (${cancelRoleLabels[order.cancelledByRole] ?? order.cancelledByRole})` : '';
-            cancelNote.textContent = `${order.cancelledBy}${roleText} hủy lúc ${timeFormat.format(new Date(order.cancelledAt))}`;
-            action.append(cancelNote);
-        }
     }
+}
+
+function openCancelRequestModal(order) {
+    activeCancelReqOrder = order;
+    const items = getOrderItems(order);
+    const summary = items.length > 1
+        ? `${order.code} (${items.length} khung phòng/ca)`
+        : `${order.code} · Phòng ${items[0].roomCode} · ${displayDate(items[0].date)} · ${items[0].slotName}`;
+    cancelReqSubtitle.textContent = `Gửi yêu cầu hủy cho đơn ${summary}. Lịch phòng sẽ được giải phóng sau khi Phòng KHĐT-KT xác nhận hủy.`;
+    cancelReqReason.value = '';
+    cancelReqError.textContent = '';
+    cancelReqModal.hidden = false;
+    document.body.classList.add('modal-open');
+    cancelReqReason.focus();
+}
+
+function closeCancelRequestModal() {
+    activeCancelReqOrder = null;
+    cancelReqModal.hidden = true;
+    document.body.classList.remove('modal-open');
+}
+
+function renderHistory(orders) {
+    allMyOrders = orders;
+    updateOrderFilterCounts();
+    renderFilteredHistory();
 }
 
 function syncRoomOptions() {
@@ -426,8 +615,67 @@ successModal.addEventListener('click', event => {
     if (event.target === successModal) closeSuccessModal();
 });
 document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !successModal.hidden) closeSuccessModal();
+    if (event.key === 'Escape') {
+        if (!successModal.hidden) closeSuccessModal();
+        if (cancelReqModal && !cancelReqModal.hidden) closeCancelRequestModal();
+    }
 });
+
+if (cancelReqClose) {
+    cancelReqClose.addEventListener('click', closeCancelRequestModal);
+}
+if (cancelReqModal) {
+    cancelReqModal.addEventListener('click', event => {
+        if (event.target === cancelReqModal) closeCancelRequestModal();
+    });
+}
+if (cancelReqForm) {
+    cancelReqForm.addEventListener('submit', async event => {
+        event.preventDefault();
+        if (!activeCancelReqOrder || cancelReqSubmit.disabled) return;
+        const reason = cancelReqReason.value.trim();
+        if (!reason) {
+            cancelReqError.textContent = 'Vui lòng nhập lý do xin hủy phòng.';
+            cancelReqReason.focus();
+            return;
+        }
+        cancelReqSubmit.disabled = true;
+        cancelReqError.textContent = '';
+        const targetCode = activeCancelReqOrder.code;
+        try {
+            await api(`/api/bookings/${encodeURIComponent(targetCode)}/request-cancel`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ reason })
+            });
+            closeCancelRequestModal();
+            await refresh();
+            historyStatus.textContent = `Đã gửi yêu cầu hủy phòng cho đơn ${targetCode}. Yêu cầu đang chờ Phòng KHĐT-KT xác nhận.`;
+            if (activeDetailCode === targetCode) {
+                await openOrderDetail(targetCode);
+            }
+        } catch (error) {
+            cancelReqError.textContent = error.message;
+        } finally {
+            cancelReqSubmit.disabled = false;
+        }
+    });
+}
+
+if (ordersFilterBar) {
+    ordersFilterBar.addEventListener('click', event => {
+        const button = event.target.closest('.review-filter-btn');
+        if (!button) return;
+        activeOrderStatusFilter = button.dataset.status ?? '';
+        for (const btn of ordersFilterBar.querySelectorAll('.review-filter-btn')) {
+            btn.classList.toggle('is-active', btn === button);
+        }
+        renderFilteredHistory();
+    });
+}
+if (ordersSearchInput) {
+    ordersSearchInput.addEventListener('input', renderFilteredHistory);
+}
 
 captchaRefresh.addEventListener('click', loadCaptcha);
 orderDetailClose.addEventListener('click', closeOrderDetail);

@@ -20,21 +20,33 @@ const orderSchema = `(
     unit TEXT NOT NULL,
     purpose TEXT NOT NULL,
     submitted_at TEXT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('CHO_DUYET', 'DA_DUYET', 'DA_HUY', 'TU_CHOI')),
+    status TEXT NOT NULL CHECK (status IN ('CHO_DUYET', 'DA_DUYET', 'YEU_CAU_HUY', 'DA_HUY', 'TU_CHOI')),
     cancelled_by TEXT,
     vai_tro_nguoi_huy TEXT CHECK (vai_tro_nguoi_huy IS NULL OR vai_tro_nguoi_huy IN ('NGUOI_DANG_KY', 'QUAN_LY')),
     cancelled_at TEXT,
     cancellation_reason TEXT,
+    cancel_requested_at TEXT,
+    cancel_request_reason TEXT,
+    cancel_reject_note TEXT,
     reviewed_by TEXT,
     reviewed_at TEXT,
     rejection_reason TEXT,
     approved_order_code TEXT REFERENCES DON_DANG_KY(code)
 ) STRICT`;
 
+const orderDetailSchema = `(
+    order_code TEXT NOT NULL REFERENCES DON_DANG_KY(code),
+    room_code TEXT NOT NULL,
+    use_date TEXT NOT NULL,
+    slot_code TEXT NOT NULL,
+    PRIMARY KEY (order_code, room_code, use_date, slot_code),
+    FOREIGN KEY (room_code, use_date, slot_code) REFERENCES LICH_PHONG(room_code, use_date, slot_code)
+) STRICT`;
+
 const emailOutboxSchema = `(
     id INTEGER PRIMARY KEY,
     order_code TEXT NOT NULL REFERENCES DON_DANG_KY(code),
-    result TEXT NOT NULL CHECK (result IN ('CHO_DUYET', 'DA_DUYET', 'TU_CHOI', 'DA_HUY')),
+    result TEXT NOT NULL CHECK (result IN ('CHO_DUYET', 'DA_DUYET', 'TU_CHOI', 'YEU_CAU_HUY', 'TU_CHOI_HUY', 'DA_HUY')),
     recipient TEXT NOT NULL,
     subject TEXT NOT NULL,
     body TEXT NOT NULL,
@@ -85,13 +97,7 @@ db.exec(`
         PRIMARY KEY (room_code, use_date, slot_code)
     ) STRICT;
     CREATE TABLE IF NOT EXISTS DON_DANG_KY ${orderSchema};
-    CREATE TABLE IF NOT EXISTS CHI_TIET_DON_DANG_KY (
-        order_code TEXT PRIMARY KEY REFERENCES DON_DANG_KY(code),
-        room_code TEXT NOT NULL,
-        use_date TEXT NOT NULL,
-        slot_code TEXT NOT NULL,
-        FOREIGN KEY (room_code, use_date, slot_code) REFERENCES LICH_PHONG(room_code, use_date, slot_code)
-    ) STRICT;
+    CREATE TABLE IF NOT EXISTS CHI_TIET_DON_DANG_KY ${orderDetailSchema};
     CREATE INDEX IF NOT EXISTS idx_order_user ON DON_DANG_KY(user_id, submitted_at);
     CREATE INDEX IF NOT EXISTS idx_order_frame ON CHI_TIET_DON_DANG_KY(room_code, use_date, slot_code);
 `);
@@ -113,13 +119,22 @@ function transaction(operation) {
     }
 }
 
-// Nâng cấp bảng DON_DANG_KY cho CSDL cũ nếu thiếu cột xét duyệt, lý do hủy, loại đăng ký hoặc vai trò người hủy.
+// Nâng cấp bảng DON_DANG_KY, CHI_TIET_DON_DANG_KY cho CSDL cũ (hỗ trợ YEU_CAU_HUY và NHIEU_PHONG).
 db.exec('PRAGMA foreign_keys = OFF');
 try {
     transaction(() => {
+        const orderTable = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'DON_DANG_KY'").get();
         let columns = db.prepare('PRAGMA table_info(DON_DANG_KY)').all();
-        if (!columns.some(column => column.name === 'reviewed_by')) {
-            const preserved = columns.map(column => column.name).join(', ');
+        const needsOrderRebuild = !columns.some(c => c.name === 'reviewed_by')
+            || (orderTable && !orderTable.sql.includes("'YEU_CAU_HUY'"));
+        if (needsOrderRebuild) {
+            const targetCols = new Set([
+                'code', 'user_id', 'loai_dang_ky', 'full_name', 'phone', 'email', 'unit', 'purpose',
+                'submitted_at', 'status', 'cancelled_by', 'vai_tro_nguoi_huy', 'cancelled_at',
+                'cancellation_reason', 'cancel_requested_at', 'cancel_request_reason', 'cancel_reject_note',
+                'reviewed_by', 'reviewed_at', 'rejection_reason', 'approved_order_code'
+            ]);
+            const preserved = columns.map(c => c.name).filter(name => targetCols.has(name)).join(', ');
             db.exec(`
                 CREATE TABLE DON_DANG_KY_MIGRATION ${orderSchema};
                 INSERT INTO DON_DANG_KY_MIGRATION (${preserved}) SELECT ${preserved} FROM DON_DANG_KY;
@@ -138,11 +153,33 @@ try {
         if (!columns.some(column => column.name === 'vai_tro_nguoi_huy')) {
             db.exec("ALTER TABLE DON_DANG_KY ADD COLUMN vai_tro_nguoi_huy TEXT CHECK (vai_tro_nguoi_huy IS NULL OR vai_tro_nguoi_huy IN ('NGUOI_DANG_KY', 'QUAN_LY'))");
         }
+        if (!columns.some(column => column.name === 'cancel_requested_at')) {
+            db.exec('ALTER TABLE DON_DANG_KY ADD COLUMN cancel_requested_at TEXT');
+        }
+        if (!columns.some(column => column.name === 'cancel_request_reason')) {
+            db.exec('ALTER TABLE DON_DANG_KY ADD COLUMN cancel_request_reason TEXT');
+        }
+        if (!columns.some(column => column.name === 'cancel_reject_note')) {
+            db.exec('ALTER TABLE DON_DANG_KY ADD COLUMN cancel_reject_note TEXT');
+        }
         db.exec(`
             UPDATE DON_DANG_KY
             SET vai_tro_nguoi_huy = CASE WHEN reviewed_at IS NOT NULL THEN 'QUAN_LY' ELSE 'NGUOI_DANG_KY' END
             WHERE status = 'DA_HUY' AND vai_tro_nguoi_huy IS NULL;
         `);
+
+        const detailTable = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'CHI_TIET_DON_DANG_KY'").get();
+        if (detailTable && /order_code\s+TEXT\s+PRIMARY\s+KEY/i.test(detailTable.sql)) {
+            db.exec(`
+                CREATE TABLE CHI_TIET_DON_DANG_KY_MIGRATION ${orderDetailSchema};
+                INSERT INTO CHI_TIET_DON_DANG_KY_MIGRATION (order_code, room_code, use_date, slot_code)
+                SELECT order_code, room_code, use_date, slot_code FROM CHI_TIET_DON_DANG_KY;
+                DROP TABLE CHI_TIET_DON_DANG_KY;
+                ALTER TABLE CHI_TIET_DON_DANG_KY_MIGRATION RENAME TO CHI_TIET_DON_DANG_KY;
+                CREATE INDEX idx_order_frame ON CHI_TIET_DON_DANG_KY(room_code, use_date, slot_code);
+            `);
+        }
+
         if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('Không thể chuyển dữ liệu đơn đăng ký.');
     });
 } finally {
@@ -154,12 +191,12 @@ db.exec(`
     CREATE INDEX IF NOT EXISTS idx_review_email_status ON REVIEW_EMAIL_OUTBOX(status, id);
 `);
 
-// Nâng cấp CHECK trạng thái của REVIEW_EMAIL_OUTBOX để hỗ trợ đủ 4 trạng thái (CHO_DUYET, DA_DUYET, TU_CHOI, DA_HUY).
+// Nâng cấp CHECK trạng thái của REVIEW_EMAIL_OUTBOX để hỗ trợ đủ 6 sự kiện (bao gồm YEU_CAU_HUY, TU_CHOI_HUY).
 db.exec('PRAGMA foreign_keys = OFF');
 try {
     transaction(() => {
         const outbox = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'REVIEW_EMAIL_OUTBOX'").get();
-        if (outbox && (!outbox.sql.includes("'DA_HUY'") || !outbox.sql.includes("'CHO_DUYET'"))) {
+        if (outbox && (!outbox.sql.includes("'DA_HUY'") || !outbox.sql.includes("'CHO_DUYET'") || !outbox.sql.includes("'YEU_CAU_HUY'"))) {
             db.exec(`
                 CREATE TABLE REVIEW_EMAIL_OUTBOX_MIGRATION ${emailOutboxSchema};
                 INSERT INTO REVIEW_EMAIL_OUTBOX_MIGRATION SELECT * FROM REVIEW_EMAIL_OUTBOX;
@@ -328,46 +365,87 @@ const activeOrders = db.prepare(`
     SELECT d.code, d.user_id AS userId, d.full_name AS fullName, d.unit, d.purpose,
         d.submitted_at AS submittedAt, d.status
     FROM CHI_TIET_DON_DANG_KY c JOIN DON_DANG_KY d ON d.code = c.order_code
-    WHERE c.room_code = ? AND c.use_date = ? AND c.slot_code = ? AND d.status IN ('CHO_DUYET', 'DA_DUYET')
+    WHERE c.room_code = ? AND c.use_date = ? AND c.slot_code = ?
+        AND d.status IN ('CHO_DUYET', 'DA_DUYET', 'YEU_CAU_HUY')
     ORDER BY d.submitted_at, d.code
 `);
-const orderJoins = `
-    FROM DON_DANG_KY d JOIN CHI_TIET_DON_DANG_KY c ON d.code = c.order_code
+const isReservedStatus = status => status === 'DA_DUYET' || status === 'YEU_CAU_HUY';
+const orderItemsStmt = db.prepare(`
+    SELECT c.room_code AS roomCode, c.use_date AS date, c.slot_code AS slotCode,
+        s.name AS slotName, s.start_time AS startTime, s.end_time AS endTime
+    FROM CHI_TIET_DON_DANG_KY c
     JOIN CA_SU_DUNG s ON s.code = c.slot_code
-`;
-const orderFields = `
+    WHERE c.order_code = ?
+    ORDER BY c.use_date, c.room_code, s.start_time
+`);
+const orderBaseSelect = `
     SELECT d.code, d.status, d.loai_dang_ky AS registrationType, d.user_id AS username,
         d.full_name AS fullName, d.phone, d.email, d.unit, d.purpose,
         d.submitted_at AS submittedAt, d.cancelled_by AS cancelledBy,
         d.vai_tro_nguoi_huy AS cancelledByRole, d.cancelled_at AS cancelledAt,
         d.cancellation_reason AS cancellationReason,
+        d.cancel_requested_at AS cancelRequestedAt,
+        d.cancel_request_reason AS cancelRequestReason,
+        d.cancel_reject_note AS cancelRejectNote,
         d.reviewed_by AS reviewedBy, d.reviewed_at AS reviewedAt, d.rejection_reason AS rejectionReason,
-        d.approved_order_code AS approvedOrderCode,
-        c.room_code AS roomCode, c.use_date AS date, c.slot_code AS slotCode,
-        s.name AS slotName, s.start_time AS startTime, s.end_time AS endTime
-    ${orderJoins}
+        d.approved_order_code AS approvedOrderCode
+    FROM DON_DANG_KY d
 `;
-const ordersForUser = db.prepare(orderFields + ' WHERE d.user_id = ? ORDER BY d.submitted_at DESC, d.code');
-const orderForUser = db.prepare(orderFields + ' WHERE d.user_id = ? AND d.code = ?');
+function hydrateOrder(row) {
+    if (!row) return null;
+    const items = orderItemsStmt.all(row.code);
+    const first = items[0] ?? {};
+    return {
+        ...row,
+        roomCode: first.roomCode ?? '',
+        date: first.date ?? '',
+        slotCode: first.slotCode ?? '',
+        slotName: first.slotName ?? '',
+        startTime: first.startTime ?? '',
+        endTime: first.endTime ?? '',
+        items
+    };
+}
+const ordersForUserRaw = db.prepare(orderBaseSelect + ' WHERE d.user_id = ? ORDER BY d.submitted_at DESC, d.code');
+const orderForUserRaw = db.prepare(orderBaseSelect + ' WHERE d.user_id = ? AND d.code = ?');
+const ordersForUser = {
+    all: userId => ordersForUserRaw.all(userId).map(hydrateOrder)
+};
+const orderForUser = {
+    get: (userId, code) => hydrateOrder(orderForUserRaw.get(userId, code))
+};
+const userPendingOrderStmt = db.prepare(`
+    SELECT code, status
+    FROM DON_DANG_KY
+    WHERE user_id = ? AND status IN ('CHO_DUYET', 'YEU_CAU_HUY')
+    ORDER BY submitted_at DESC, code DESC
+    LIMIT 1
+`);
 // Tính theo lịch Việt Nam, rồi đổi về dạng ISO UTC đang lưu trong submitted_at.
 const recordWindow = `
     WHERE d.submitted_at BETWEEN
         strftime('%Y-%m-%dT%H:%M:%fZ', $now, '+07:00', '-1 year', 'floor', '-07:00') AND $now
 `;
-const bookingRecords = db.prepare(`
+const bookingRecordsRaw = db.prepare(`
     SELECT d.code, d.full_name AS fullName, d.submitted_at AS submittedAt, d.status,
-        c.room_code AS roomCode, c.use_date AS date, s.name AS slotName,
-        s.start_time AS startTime, s.end_time AS endTime
-    ${orderJoins}
+        d.loai_dang_ky AS registrationType
+    FROM DON_DANG_KY d
     ${recordWindow}
         AND ($code = '' OR d.code COLLATE NOCASE = $code)
-        AND ($roomCode = '' OR c.room_code COLLATE NOCASE = $roomCode)
-        AND ($from = '' OR c.use_date >= $from)
-        AND ($to = '' OR c.use_date <= $to)
         AND ($status = '' OR d.status = $status)
+        AND (
+            ($roomCode = '' AND $from = '' AND $to = '')
+            OR EXISTS (
+                SELECT 1 FROM CHI_TIET_DON_DANG_KY c
+                WHERE c.order_code = d.code
+                    AND ($roomCode = '' OR c.room_code COLLATE NOCASE = $roomCode)
+                    AND ($from = '' OR c.use_date >= $from)
+                    AND ($to = '' OR c.use_date <= $to)
+            )
+        )
     ORDER BY d.submitted_at DESC, d.code
 `);
-const bookingRecordByCode = db.prepare(orderFields + recordWindow + ' AND d.code COLLATE NOCASE = $code');
+const bookingRecordByCodeRaw = db.prepare(orderBaseSelect + recordWindow + ' AND d.code COLLATE NOCASE = $code');
 const emailLogsByOrder = db.prepare(`
     SELECT result, status, attempts, sent_at AS sentAt, last_error AS lastError
     FROM REVIEW_EMAIL_OUTBOX
@@ -379,23 +457,28 @@ function slotHasStarted(date, startTime) {
     return Date.parse(`${date}T${startTime}:00+07:00`) <= Date.now();
 }
 
+function orderHasAnyStartedSlot(order) {
+    const items = order.items?.length ? order.items : [{ date: order.date, startTime: order.startTime }];
+    return items.some(item => item.date && item.startTime && slotHasStarted(item.date, item.startTime));
+}
+
 function listBookingRecords(filters) {
-    return bookingRecords.all({ ...filters, now: new Date().toISOString() });
+    return bookingRecordsRaw.all({ ...filters, now: new Date().toISOString() }).map(hydrateOrder);
 }
 
 function getBookingRecord(code) {
-    const record = bookingRecordByCode.get({ code, now: new Date().toISOString() });
+    const record = hydrateOrder(bookingRecordByCodeRaw.get({ code, now: new Date().toISOString() }));
     if (!record) return null;
     return {
         ...record,
-        canCancel: record.status === 'DA_DUYET' && !slotHasStarted(record.date, record.startTime),
+        canCancel: record.status === 'DA_DUYET' && !orderHasAnyStartedSlot(record),
         emailLogs: emailLogsByOrder.all(record.code)
     };
 }
 
 const addOrder = db.prepare(`
-    INSERT INTO DON_DANG_KY (code, user_id, full_name, phone, email, unit, purpose, submitted_at, status)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'CHO_DUYET')
+    INSERT INTO DON_DANG_KY (code, user_id, loai_dang_ky, full_name, phone, email, unit, purpose, submitted_at, status)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'CHO_DUYET')
 `);
 const maxOrderSeq = db.prepare(`
     SELECT MAX(CAST(SUBSTR(code, 3) AS INTEGER)) AS maxSeq
@@ -404,11 +487,26 @@ const maxOrderSeq = db.prepare(`
         AND LENGTH(SUBSTR(code, 3)) >= 6
         AND SUBSTR(code, 3) NOT GLOB '*[^0-9]*'
 `);
-const addDetail = db.prepare('INSERT INTO CHI_TIET_DON_DANG_KY VALUES (?, ?, ?, ?)');
+const addDetail = db.prepare('INSERT INTO CHI_TIET_DON_DANG_KY (order_code, room_code, use_date, slot_code) VALUES (?, ?, ?, ?)');
 const cancelPendingOrder = db.prepare(`
     UPDATE DON_DANG_KY
     SET status = 'DA_HUY', cancelled_by = ?, vai_tro_nguoi_huy = 'NGUOI_DANG_KY', cancelled_at = ?
     WHERE user_id = ? AND code = ? AND status = 'CHO_DUYET'
+`);
+const requestCancelStmt = db.prepare(`
+    UPDATE DON_DANG_KY
+    SET status = 'YEU_CAU_HUY', cancel_requested_at = ?, cancel_request_reason = ?, cancel_reject_note = NULL
+    WHERE user_id = ? AND code = ? AND status = 'DA_DUYET'
+`);
+const approveCancelRequestStmt = db.prepare(`
+    UPDATE DON_DANG_KY
+    SET status = 'DA_HUY', cancelled_by = ?, vai_tro_nguoi_huy = 'QUAN_LY', cancelled_at = ?, cancellation_reason = ?
+    WHERE code = ? AND status = 'YEU_CAU_HUY'
+`);
+const rejectCancelRequestStmt = db.prepare(`
+    UPDATE DON_DANG_KY
+    SET status = 'DA_DUYET', cancel_reject_note = ?
+    WHERE code = ? AND status = 'YEU_CAU_HUY'
 `);
 const cancelApprovedOrderStmt = db.prepare(`
     UPDATE DON_DANG_KY
@@ -434,31 +532,23 @@ const staffFramesQuery = db.prepare(`
     ORDER BY l.use_date, l.room_code, s.start_time
 `);
 const slots = db.prepare('SELECT code, name, start_time AS startTime, end_time AS endTime FROM CA_SU_DUNG ORDER BY start_time');
-const reviewQueueStmt = db.prepare(`
-    SELECT d.code, d.status, d.loai_dang_ky AS registrationType, d.user_id AS username,
-        d.full_name AS fullName, d.phone, d.email, d.unit, d.purpose,
-        d.submitted_at AS submittedAt, d.cancelled_by AS cancelledBy,
-        d.vai_tro_nguoi_huy AS cancelledByRole, d.cancelled_at AS cancelledAt,
-        d.cancellation_reason AS cancellationReason,
-        d.reviewed_by AS reviewedBy, d.reviewed_at AS reviewedAt, d.rejection_reason AS rejectionReason,
-        d.approved_order_code AS approvedOrderCode,
-        c.room_code AS roomCode, c.use_date AS date, c.slot_code AS slotCode,
-        s.name AS slotName, s.start_time AS startTime, s.end_time AS endTime,
-        (
-            SELECT COUNT(*)
-            FROM CHI_TIET_DON_DANG_KY c2 JOIN DON_DANG_KY d2 ON d2.code = c2.order_code
-            WHERE c2.room_code = c.room_code AND c2.use_date = c.use_date AND c2.slot_code = c.slot_code
-                AND d2.status = 'CHO_DUYET' AND d2.code <> d.code
-        ) AS conflictCount
-    ${orderJoins}
-    WHERE d.status = 'CHO_DUYET'
+const reviewQueueRaw = db.prepare(`
+    ${orderBaseSelect}
+    WHERE d.status IN ('CHO_DUYET', 'YEU_CAU_HUY')
     ORDER BY d.submitted_at, d.code
 `);
-const orderByCode = db.prepare(orderFields + ' WHERE d.code = ?');
-const otherPendingOrders = db.prepare(orderFields + `
-    WHERE d.status = 'CHO_DUYET' AND d.code <> ?
-    AND c.room_code = ? AND c.use_date = ? AND c.slot_code = ?
-    ORDER BY d.submitted_at, d.code
+const orderByCodeRaw = db.prepare(orderBaseSelect + ' WHERE d.code = ?');
+const orderByCode = {
+    get: code => hydrateOrder(orderByCodeRaw.get(code))
+};
+const overlappingPendingCodesStmt = db.prepare(`
+    SELECT DISTINCT c2.order_code AS code
+    FROM CHI_TIET_DON_DANG_KY c1
+    JOIN CHI_TIET_DON_DANG_KY c2
+        ON c2.room_code = c1.room_code AND c2.use_date = c1.use_date AND c2.slot_code = c1.slot_code
+    JOIN DON_DANG_KY d2 ON d2.code = c2.order_code
+    WHERE c1.order_code = ? AND c2.order_code <> ? AND d2.status = 'CHO_DUYET'
+    ORDER BY d2.submitted_at, d2.code
 `);
 const setReview = db.prepare(`
     UPDATE DON_DANG_KY
@@ -476,6 +566,14 @@ const rejectConflicts = db.prepare(`
 const enqueueEmail = db.prepare(`
     INSERT INTO REVIEW_EMAIL_OUTBOX (order_code, result, recipient, subject, body, created_at)
     VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT (order_code, result) DO UPDATE SET
+        recipient = excluded.recipient,
+        subject = excluded.subject,
+        body = excluded.body,
+        created_at = excluded.created_at,
+        status = 'PENDING',
+        sent_at = NULL,
+        last_error = NULL
 `);
 const claimEmail = db.prepare(`
     UPDATE REVIEW_EMAIL_OUTBOX
@@ -499,7 +597,7 @@ const scheduleFrames = db.prepare(`
         EXISTS (
             SELECT 1 FROM CHI_TIET_DON_DANG_KY c JOIN DON_DANG_KY d ON d.code = c.order_code
             WHERE c.room_code = l.room_code AND c.use_date = l.use_date AND c.slot_code = l.slot_code
-                AND d.status = 'DA_DUYET'
+                AND d.status IN ('DA_DUYET', 'YEU_CAU_HUY')
         ) AS reserved,
         EXISTS (
             SELECT 1 FROM CHI_TIET_DON_DANG_KY c JOIN DON_DANG_KY d ON d.code = c.order_code
@@ -513,17 +611,24 @@ const scheduleFrames = db.prepare(`
 const pendingWarning = 'Đã có đơn của người khác đang chờ duyệt cho khung này.';
 
 function listReviewQueue() {
-    return reviewQueueStmt.all().map(order => ({
-        ...order,
-        expired: slotHasStarted(order.date, order.startTime)
-    }));
+    return reviewQueueRaw.all().map(raw => {
+        const order = hydrateOrder(raw);
+        const conflictCount = order.status === 'CHO_DUYET'
+            ? overlappingPendingCodesStmt.all(order.code, order.code).length
+            : 0;
+        return {
+            ...order,
+            conflictCount,
+            expired: orderHasAnyStartedSlot(order)
+        };
+    });
 }
 
 function getStaffRoomSchedule({ date = '', slotCode = '', roomCode = '' } = {}) {
     const frames = staffFramesQuery.all({ date, slotCode, roomCode, today: dateFromToday(0) });
     return frames.map(frame => {
         const orders = activeOrders.all(frame.roomCode, frame.date, frame.slotCode);
-        const approved = orders.find(order => order.status === 'DA_DUYET') ?? null;
+        const approved = orders.find(order => isReservedStatus(order.status)) ?? null;
         const pendingOrders = orders
             .filter(order => order.status === 'CHO_DUYET')
             .map(({ code, fullName, unit, submittedAt }) => ({ code, fullName, unit, submittedAt }));
@@ -569,7 +674,7 @@ function importSchedule(rows, validationErrors) {
 
             const key = [roomCode, date, slotCode];
             const orders = activeOrders.all(...key);
-            const approved = orders.find(order => order.status === 'DA_DUYET');
+            const approved = orders.find(order => isReservedStatus(order.status));
             if (status !== 'TRONG' && approved) {
                 errors.push({
                     sheet,
@@ -652,14 +757,16 @@ function getOptions(userId) {
     const today = dateFromToday(0);
     const minAdvanceDays = getMinAdvanceDays();
     const minAllowedDate = minAdvanceDays > 0 ? addWorkingDays(today, minAdvanceDays) : null;
+    const blockingPendingOrder = userId ? (userPendingOrderStmt.get(userId) ?? null) : null;
     return {
         minAdvanceDays,
         minAllowedDate,
+        blockingPendingOrder,
         rooms: roomDetails.all().filter(room => room.active),
         slots: slotList,
         frames: frameOptions.all(today).map(frame => {
             const orders = activeOrders.all(frame.roomCode, frame.date, frame.slotCode);
-            const reserved = orders.some(order => order.status === 'DA_DUYET');
+            const reserved = orders.some(order => isReservedStatus(order.status));
             const pending = orders.some(order => order.status === 'CHO_DUYET' && order.userId !== userId);
             const startTime = slotStartByCode.get(frame.slotCode);
             const expired = startTime ? slotHasStarted(frame.date, startTime) : false;
@@ -685,35 +792,74 @@ function unavailableFrame({ roomCode, date, slotCode }) {
 
 function createOrder(userId, data) {
     return transaction(() => {
-        const { roomCode, date, slotCode, fullName, phone, email, unit, purpose } = data;
-        const error = unavailableFrame(data);
-        if (error) return { error };
+        const { fullName, phone, email, unit, purpose } = data;
+        const rawItems = Array.isArray(data.items) && data.items.length
+            ? data.items
+            : [{ roomCode: data.roomCode, date: data.date, slotCode: data.slotCode }];
+
+        // Loại bỏ khung trùng lặp trong cùng 1 yêu cầu
+        const uniqueMap = new Map();
+        for (const item of rawItems) {
+            const key = `${item.roomCode}|${item.date}|${item.slotCode}`;
+            if (!uniqueMap.has(key)) uniqueMap.set(key, item);
+        }
+        const items = [...uniqueMap.values()];
+        if (!items.length) {
+            return { error: 'Vui lòng chọn ít nhất một khung phòng, ngày và ca sử dụng.' };
+        }
+        if (items.length > 20) {
+            return { error: 'Mỗi đơn chỉ được đăng ký tối đa 20 khung phòng/ca.' };
+        }
+
         const minAdvanceDays = getMinAdvanceDays();
-        if (minAdvanceDays > 0) {
-            const minAllowedDate = addWorkingDays(dateFromToday(0), minAdvanceDays);
-            if (date < minAllowedDate) {
+        const minAllowedDate = minAdvanceDays > 0 ? addWorkingDays(dateFromToday(0), minAdvanceDays) : null;
+        let hasOtherPending = false;
+
+        for (const item of items) {
+            const error = unavailableFrame(item);
+            if (error) {
+                return { error: items.length > 1 ? `${item.roomCode} (${item.date}, ${item.slotCode}): ${error}` : error };
+            }
+            if (minAllowedDate && item.date < minAllowedDate) {
                 return {
                     error: `Yêu cầu đăng ký phòng trực tuyến phải gửi trước ít nhất ${minAdvanceDays} ngày làm việc. Trường hợp phát sinh gấp, vui lòng liên hệ trực tiếp Phòng KHĐT-KT qua điện thoại hoặc email.`
                 };
             }
+            const orders = activeOrders.all(item.roomCode, item.date, item.slotCode);
+            if (orders.some(order => isReservedStatus(order.status))) {
+                return {
+                    error: items.length > 1
+                        ? `Khung ${item.roomCode} (${item.date}, ${item.slotCode}) đã có đơn được duyệt.`
+                        : 'Khung này đã có đơn được duyệt.'
+                };
+            }
+            if (orders.some(order => order.userId === userId)) {
+                return { error: 'Bạn đã có đơn chờ duyệt cho cùng phòng, ngày và ca.' };
+            }
+            if (orders.length > 0) hasOtherPending = true;
         }
-        const orders = activeOrders.all(roomCode, date, slotCode);
-        if (orders.some(order => order.status === 'DA_DUYET')) {
-            return { error: 'Khung này đã có đơn được duyệt.' };
-        }
-        if (orders.some(order => order.userId === userId)) {
-            return { error: 'Bạn đã có đơn chờ duyệt cho cùng phòng, ngày và ca.' };
+
+        // Cơ chế chống spam: mỗi tài khoản chỉ được có tối đa 1 đơn đang chờ xử lý (CHO_DUYET hoặc YEU_CAU_HUY)
+        const existingPending = userPendingOrderStmt.get(userId);
+        if (existingPending) {
+            const pendingLabel = existingPending.status === 'YEU_CAU_HUY' ? 'Chờ duyệt hủy' : 'Chờ duyệt';
+            return {
+                error: `Bạn đang có đơn ${existingPending.code} ở trạng thái ${pendingLabel}. Vui lòng chờ cán bộ xét duyệt (Đã duyệt hoặc Từ chối) trước khi đăng ký lượt tiếp theo để tránh spam.`
+            };
         }
 
         const nextSeq = Math.max(101, (maxOrderSeq.get()?.maxSeq ?? 100) + 1);
         const code = `DK${String(nextSeq).padStart(6, '0')}`;
+        const registrationType = items.length > 1 ? 'NHIEU_PHONG' : 'MOT_PHONG';
         const normalizedEmail = email.trim().toLowerCase();
-        addOrder.run(code, userId, fullName, phone, normalizedEmail, unit, purpose, new Date().toISOString());
-        addDetail.run(code, roomCode, date, slotCode);
-        const order = queueReviewResult(orderForUser.get(userId, code));
+        addOrder.run(code, userId, registrationType, fullName, phone, normalizedEmail, unit, purpose, new Date().toISOString());
+        for (const item of items) {
+            addDetail.run(code, item.roomCode, item.date, item.slotCode);
+        }
+        const order = queueReviewResult(orderForUser.get(userId, code), 'CHO_DUYET');
         return {
             order,
-            warning: orders.length ? pendingWarning : null
+            warning: hasOtherPending ? pendingWarning : null
         };
     });
 }
@@ -724,68 +870,126 @@ function cancelOrder(userId, code) {
         const order = orderForUser.get(userId, code);
         if (!order) return { status: 404, error: 'Không tìm thấy đơn.' };
         if (!changed.changes) return { status: 409, error: 'Chỉ hủy được đơn đang chờ duyệt.' };
-        return { order: queueReviewResult(order) };
+        return { order: queueReviewResult(order, 'DA_HUY') };
+    });
+}
+
+function requestCancelApprovedOrder(userId, code, reason) {
+    return transaction(() => {
+        const order = orderForUser.get(userId, code);
+        if (!order) return { status: 404, error: 'Không tìm thấy đơn.' };
+        if (order.status !== 'DA_DUYET') {
+            return { status: 409, error: 'Chỉ có thể gửi yêu cầu hủy đối với đơn đang ở trạng thái Đã duyệt.' };
+        }
+        if (orderHasAnyStartedSlot(order)) {
+            return { status: 409, error: 'Không thể yêu cầu hủy vì ca sử dụng đã bắt đầu.' };
+        }
+        const now = new Date().toISOString();
+        const changed = requestCancelStmt.run(now, reason, userId, code);
+        if (!changed.changes) {
+            return { status: 409, error: 'Đơn không còn ở trạng thái Đã duyệt.' };
+        }
+        const updated = queueReviewResult(orderForUser.get(userId, code), 'YEU_CAU_HUY');
+        return { order: updated };
     });
 }
 
 function getReview(code) {
     const order = orderByCode.get(code);
     if (!order) return null;
-    const { roomCode, date, slotCode } = order;
-    const frame = frameStatus.get(roomCode, date, slotCode);
-    const orders = activeOrders.all(roomCode, date, slotCode);
-    const approved = orders.find(item => item.status === 'DA_DUYET') ?? null;
 
-    let blockReason = unavailableFrame(order);
-    if (!blockReason && approved) {
-        blockReason = `Khung này đã có đơn được duyệt (${approved.code}).`;
+    const items = order.items?.length ? order.items : [{ roomCode: order.roomCode, date: order.date, slotCode: order.slotCode, startTime: order.startTime }];
+    let blockReason = null;
+    let firstFrame = null;
+    let approvedHit = null;
+    let hasPending = false;
+
+    for (const item of items) {
+        const frame = frameStatus.get(item.roomCode, item.date, item.slotCode);
+        if (!firstFrame) firstFrame = frame;
+        const orders = activeOrders.all(item.roomCode, item.date, item.slotCode);
+        const approved = orders.find(o => isReservedStatus(o.status) && o.code !== order.code) ?? null;
+        if (orders.some(o => o.status === 'CHO_DUYET')) hasPending = true;
+        if (!approvedHit && approved) approvedHit = approved;
+
+        if (!blockReason && order.status === 'CHO_DUYET') {
+            const unavail = unavailableFrame(item);
+            if (unavail) {
+                blockReason = items.length > 1 ? `${item.roomCode} (${item.date}, ${item.slotCode}): ${unavail}` : unavail;
+            } else if (approved) {
+                blockReason = `Khung ${item.roomCode} (${item.date}, ${item.slotCode}) đã có đơn được duyệt (${approved.code}).`;
+            }
+        }
     }
 
     let displayStatus = 'Trống';
-    if (approved || frame?.status === 'CO_LICH_CO_DINH') {
+    if (order.status === 'YEU_CAU_HUY') {
+        displayStatus = 'Chờ duyệt hủy';
+    } else if (approvedHit || firstFrame?.status === 'CO_LICH_CO_DINH') {
         displayStatus = 'Đã có lịch';
-    } else if (frame?.status === 'KHONG_KHA_DUNG') {
+    } else if (firstFrame?.status === 'KHONG_KHA_DUNG') {
         displayStatus = 'Không khả dụng';
-    } else if (!frame) {
+    } else if (!firstFrame) {
         displayStatus = 'Chưa mở lịch';
-    } else if (orders.some(item => item.status === 'CHO_DUYET')) {
+    } else if (hasPending) {
         displayStatus = 'Có yêu cầu chờ duyệt';
     }
 
+    const conflictCodes = order.status === 'CHO_DUYET'
+        ? overlappingPendingCodesStmt.all(code, code).map(r => r.code)
+        : [];
+    const conflicts = conflictCodes.map(c => orderByCode.get(c)).filter(Boolean);
+
+    const canProcessCancel = order.status === 'YEU_CAU_HUY' && !orderHasAnyStartedSlot(order);
+
     return {
         order,
-        conflicts: otherPendingOrders.all(code, roomCode, date, slotCode),
+        conflicts,
         frameCheck: {
-            baseStatus: frame?.status ?? null,
-            note: frame?.note ?? null,
+            baseStatus: firstFrame?.status ?? null,
+            note: firstFrame?.note ?? null,
             displayStatus,
-            approvedOrder: approved
-                ? { code: approved.code, fullName: approved.fullName, unit: approved.unit }
+            approvedOrder: approvedHit
+                ? { code: approvedHit.code, fullName: approvedHit.fullName, unit: approvedHit.unit }
                 : null,
             canApprove: order.status === 'CHO_DUYET' && !blockReason,
+            canProcessCancel,
             blockReason
         }
     };
 }
 
-function formatOrderEmail(order) {
+function formatOrderEmail(order, eventType = order.status) {
     const labels = {
         CHO_DUYET: 'Chờ duyệt',
         DA_DUYET: 'Đã duyệt',
         TU_CHOI: 'Từ chối',
+        YEU_CAU_HUY: 'Chờ duyệt hủy',
+        TU_CHOI_HUY: 'Đã duyệt (Từ chối yêu cầu hủy)',
         DA_HUY: 'Đã hủy'
     };
-    const label = labels[order.status] ?? order.status;
-    const date = order.date.split('-').reverse().join('/');
+    const label = labels[eventType] ?? eventType;
+    const items = order.items?.length
+        ? order.items
+        : [{ roomCode: order.roomCode, date: order.date, slotName: order.slotName, startTime: order.startTime, endTime: order.endTime }];
+
     let subject = `${label} đơn ${order.code}`;
     let heading = 'Kết quả xét duyệt yêu cầu sử dụng phòng';
     let extraNote = null;
 
-    if (order.status === 'CHO_DUYET') {
+    if (eventType === 'CHO_DUYET') {
         subject = `Xác nhận tiếp nhận đơn ${order.code}`;
         heading = 'Xác nhận tiếp nhận yêu cầu đăng ký sử dụng phòng';
         extraNote = 'Hệ thống đã tiếp nhận yêu cầu đăng ký của bạn. Yêu cầu đang chờ Phòng KHĐT-KT xét duyệt.';
-    } else if (order.status === 'DA_HUY') {
+    } else if (eventType === 'YEU_CAU_HUY') {
+        subject = `Tiếp nhận yêu cầu hủy đơn ${order.code}`;
+        heading = 'Xác nhận tiếp nhận yêu cầu hủy phòng đã duyệt';
+        extraNote = 'Hệ thống đã tiếp nhận yêu cầu hủy phòng của bạn. Khung phòng sẽ được giữ nguyên cho đến khi Phòng KHĐT-KT phê duyệt hủy.';
+    } else if (eventType === 'TU_CHOI_HUY') {
+        subject = `Từ chối yêu cầu hủy đơn ${order.code}`;
+        heading = 'Thông báo kết quả xử lý yêu cầu hủy phòng';
+        extraNote = 'Phòng KHĐT-KT chưa chấp nhận yêu cầu hủy phòng của bạn. Đơn đăng ký vẫn giữ nguyên trạng thái Đã duyệt.';
+    } else if (eventType === 'DA_HUY') {
         if (order.cancelledByRole === 'NGUOI_DANG_KY') {
             subject = `Xác nhận hủy đơn ${order.code}`;
             heading = 'Xác nhận người đăng ký đã hủy yêu cầu sử dụng phòng';
@@ -793,7 +997,7 @@ function formatOrderEmail(order) {
         } else {
             subject = `Thông báo hủy đơn đã duyệt ${order.code}`;
             heading = 'Thông báo hủy yêu cầu sử dụng phòng từ Phòng KHĐT-KT';
-            extraNote = `Đơn đăng ký đã được Phòng KHĐT-KT (${order.cancelledBy ?? 'QUAN_LY'}) hủy.`;
+            extraNote = `Đơn đăng ký đã được Phòng KHĐT-KT (${order.cancelledBy ?? 'QUAN_LY'}) chấp nhận hủy và giải phóng khung phòng.`;
         }
     }
 
@@ -801,24 +1005,45 @@ function formatOrderEmail(order) {
         heading,
         '',
         `Mã đơn: ${order.code}`,
-        `Phòng: ${order.roomCode}`,
-        `Ngày sử dụng: ${date}`,
-        `Ca sử dụng: ${order.slotName} (${order.startTime}–${order.endTime})`,
-        `Trạng thái: ${label}`
+        `Loại đăng ký: ${items.length > 1 ? `Nhiều phòng / nhiều ca (${items.length} khung)` : 'Một phòng'}`
     ];
+
+    if (items.length === 1) {
+        const item = items[0];
+        lines.push(
+            `Phòng: ${item.roomCode}`,
+            `Ngày sử dụng: ${item.date.split('-').reverse().join('/')}`,
+            `Ca sử dụng: ${item.slotName} (${item.startTime}–${item.endTime})`
+        );
+    } else {
+        lines.push('Danh sách khung phòng đăng ký:');
+        for (const [idx, item] of items.entries()) {
+            lines.push(`  ${idx + 1}. ${item.roomCode} · ${item.date.split('-').reverse().join('/')} · ${item.slotName} (${item.startTime}–${item.endTime})`);
+        }
+    }
+
+    lines.push(`Trạng thái: ${label}`);
     if (extraNote) {
         lines.push('', extraNote);
     }
-    if (order.status === 'TU_CHOI' && order.rejectionReason) {
+    if (eventType === 'TU_CHOI' && order.rejectionReason) {
         lines.push('', 'Lý do từ chối:', order.rejectionReason);
     }
-    if (order.status === 'DA_HUY' && order.cancellationReason) {
+    if (eventType === 'YEU_CAU_HUY' && order.cancelRequestReason) {
+        lines.push('', 'Lý do xin hủy:', order.cancelRequestReason);
+    }
+    if (eventType === 'TU_CHOI_HUY' && order.cancelRejectNote) {
+        lines.push('', 'Phản hồi của Phòng KHĐT-KT:', order.cancelRejectNote);
+    }
+    if (eventType === 'DA_HUY' && order.cancellationReason) {
         lines.push('', 'Lý do hủy:', order.cancellationReason);
     }
 
-    const createdAt = order.status === 'CHO_DUYET'
+    const createdAt = eventType === 'CHO_DUYET'
         ? order.submittedAt
-        : (order.status === 'DA_HUY' ? order.cancelledAt : order.reviewedAt);
+        : (eventType === 'YEU_CAU_HUY'
+            ? order.cancelRequestedAt
+            : (eventType === 'DA_HUY' ? order.cancelledAt : (order.reviewedAt ?? new Date().toISOString())));
 
     return {
         subject,
@@ -827,11 +1052,11 @@ function formatOrderEmail(order) {
     };
 }
 
-function queueReviewResult(order) {
-    const { subject, body, createdAt } = formatOrderEmail(order);
+function queueReviewResult(order, eventType = order.status) {
+    const { subject, body, createdAt } = formatOrderEmail(order, eventType);
     enqueueEmail.run(
         order.code,
-        order.status,
+        eventType,
         order.email.trim().toLowerCase(),
         subject,
         body,
@@ -862,30 +1087,60 @@ function reviewOrder(staffId, code, decision, reason) {
     return transaction(() => {
         const order = orderByCode.get(code);
         if (!order) return { status: 404, error: 'Không tìm thấy đơn.' };
-        if (order.status !== 'CHO_DUYET') return { status: 409, error: 'Đơn này đã kết thúc xử lý.' };
         const now = new Date().toISOString();
+
+        // Xử lý yêu cầu hủy phòng đã duyệt (YEU_CAU_HUY)
+        if (decision === 'approve_cancel' || decision === 'reject_cancel') {
+            if (order.status !== 'YEU_CAU_HUY') {
+                return { status: 409, error: 'Đơn này không ở trạng thái Chờ duyệt hủy.' };
+            }
+            if (decision === 'approve_cancel') {
+                if (orderHasAnyStartedSlot(order)) {
+                    return { status: 409, error: 'Không thể duyệt hủy vì ca sử dụng đã bắt đầu.' };
+                }
+                const finalReason = order.cancelRequestReason || reason || 'Người đăng ký yêu cầu hủy phòng.';
+                const changed = approveCancelRequestStmt.run(staffId, now, finalReason, code);
+                if (!changed.changes) return { status: 409, error: 'Đơn đã được cán bộ khác xử lý.' };
+                return { order: queueReviewResult(orderByCode.get(code), 'DA_HUY'), rejectedConflicts: 0 };
+            }
+            const changed = rejectCancelRequestStmt.run(reason, code);
+            if (!changed.changes) return { status: 409, error: 'Đơn đã được cán bộ khác xử lý.' };
+            return { order: queueReviewResult(orderByCode.get(code), 'TU_CHOI_HUY'), rejectedConflicts: 0 };
+        }
+
+        if (order.status !== 'CHO_DUYET') return { status: 409, error: 'Đơn này đã kết thúc xử lý.' };
 
         if (decision === 'reject') {
             const rejectedSingle = setReview.run('TU_CHOI', staffId, now, reason, code);
             if (!rejectedSingle.changes) return { status: 409, error: 'Đơn này đã được cán bộ khác xử lý.' };
-            return { order: queueReviewResult(orderByCode.get(code)), rejectedConflicts: 0 };
+            return { order: queueReviewResult(orderByCode.get(code), 'TU_CHOI'), rejectedConflicts: 0 };
         }
 
-        const error = unavailableFrame(order);
-        if (error) return { status: 409, error };
-        const { roomCode, date, slotCode } = order;
-        if (activeOrders.all(roomCode, date, slotCode).some(item => item.status === 'DA_DUYET')) {
-            return { status: 409, error: 'Khung này đã có đơn được duyệt.' };
+        const items = order.items?.length ? order.items : [{ roomCode: order.roomCode, date: order.date, slotCode: order.slotCode, slotName: order.slotName }];
+        for (const item of items) {
+            const error = unavailableFrame(item);
+            if (error) return { status: 409, error };
+            if (activeOrders.all(item.roomCode, item.date, item.slotCode).some(o => isReservedStatus(o.status))) {
+                return { status: 409, error: 'Khung này đã có đơn được duyệt.' };
+            }
         }
 
         const updated = setReview.run('DA_DUYET', staffId, now, null, code);
         if (!updated.changes) return { status: 409, error: 'Đơn này đã được cán bộ khác xử lý.' };
-        const formattedDate = date.split('-').reverse().join('/');
-        const reasonForConflicts = `Từ chối tự động do trùng lịch phòng ${roomCode}, ngày ${formattedDate}, ${order.slotName} (${slotCode}) với đơn ${code} đã được duyệt.`;
-        const rejected = rejectConflicts.all(now, reasonForConflicts, code, code, roomCode, date, slotCode);
-        const approvedOrder = queueReviewResult(orderByCode.get(code));
-        for (const conflict of rejected) queueReviewResult(orderByCode.get(conflict.code));
-        return { order: approvedOrder, rejectedConflicts: rejected.length };
+
+        const rejectedCodes = new Set();
+        for (const item of items) {
+            const formattedDate = item.date.split('-').reverse().join('/');
+            const reasonForConflicts = `Từ chối tự động do trùng lịch phòng ${item.roomCode}, ngày ${formattedDate}, ${item.slotName} (${item.slotCode}) với đơn ${code} đã được duyệt.`;
+            const rejected = rejectConflicts.all(now, reasonForConflicts, code, code, item.roomCode, item.date, item.slotCode);
+            for (const conflict of rejected) rejectedCodes.add(conflict.code);
+        }
+
+        const approvedOrder = queueReviewResult(orderByCode.get(code), 'DA_DUYET');
+        for (const conflictCode of rejectedCodes) {
+            queueReviewResult(orderByCode.get(conflictCode), 'TU_CHOI');
+        }
+        return { order: approvedOrder, rejectedConflicts: rejectedCodes.size };
     });
 }
 
@@ -894,9 +1149,20 @@ function cancelApprovedOrder(staffId, code, reason) {
         const order = orderByCode.get(code);
         if (!order) return { status: 404, error: 'Không tìm thấy đơn.' };
         if (order.status !== 'DA_DUYET') {
-            return { status: 409, error: 'Chỉ cán bộ mới được hủy đơn đang ở trạng thái Đã duyệt.' };
+            const statusNames = {
+                CHO_DUYET: 'Chờ duyệt',
+                DA_DUYET: 'Đã duyệt',
+                YEU_CAU_HUY: 'Chờ duyệt hủy',
+                TU_CHOI: 'Từ chối',
+                DA_HUY: 'Đã hủy'
+            };
+            const currentLabel = statusNames[order.status] ?? order.status;
+            return {
+                status: 409,
+                error: `Đơn này hiện đang ở trạng thái ${currentLabel}, không thể thực hiện thao tác hủy đơn đã duyệt.`
+            };
         }
-        if (slotHasStarted(order.date, order.startTime)) {
+        if (orderHasAnyStartedSlot(order)) {
             return { status: 409, error: 'Không thể hủy đơn vì ca sử dụng đã bắt đầu.' };
         }
 
@@ -905,7 +1171,7 @@ function cancelApprovedOrder(staffId, code, reason) {
         if (!changed.changes) {
             return { status: 409, error: 'Đơn không còn ở trạng thái Đã duyệt.' };
         }
-        const cancelledOrder = queueReviewResult(orderByCode.get(code));
+        const cancelledOrder = queueReviewResult(orderByCode.get(code), 'DA_HUY');
         return { order: cancelledOrder };
     });
 }
@@ -990,6 +1256,7 @@ function resetUserPassword({ username, email, newPassword }) {
 
 module.exports = {
     roomDetails, getOptions, createOrder, ordersForUser, orderForUser, cancelOrder,
+    requestCancelApprovedOrder,
     listReviewQueue, getReview, reviewOrder, cancelApprovedOrder, getStaffRoomSchedule,
     slots, slotByCode, scheduleFrames, importSchedule,
     listBookingRecords, getBookingRecord, claimReviewEmail, settleReviewEmail, retryFailedReviewEmails,

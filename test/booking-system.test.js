@@ -648,3 +648,194 @@ test('6. Hai cán bộ (canbo_demo và canbo02) duyệt đồng thời: chỉ t�
     assert.ok(approvedMail, 'Outbox phải có email DA_DUYET cho đơn thắng cuộc');
     assert.ok(rejectedMail, 'Outbox phải có email TU_CHOI cho đơn bị tự động từ chối');
 });
+
+test('7. Phase 5: Chống spam đơn chờ, đặt nhiều phòng (NHIEU_PHONG) & luồng Yêu cầu hủy phòng (YEU_CAU_HUY)', async () => {
+    const ip = '10.0.7.1';
+    const [staff, user1, user2] = await Promise.all([
+        login('canbo_demo', 'CanBo3260!', ip),
+        login('demo01', 'Demo3260!', ip),
+        login('demo02', 'Demo3260!', ip)
+    ]);
+    assert.equal(staff.status, 200);
+    assert.equal(user1.status, 200);
+    assert.equal(user2.status, 200);
+
+    // Lấy 3 khung TRONG chưa bị đặt trên tầng 2
+    const optRes = await inject({ method: 'GET', url: '/api/booking-options', cookie: user1.cookie, ip });
+    const freeFrames = optRes.json.frames.filter(
+        f => f.roomCode.startsWith('D9-20') && f.status === 'TRONG' && !f.reserved && !f.expired
+    );
+    assert.ok(freeFrames.length >= 3, 'Phải có ít nhất 3 khung trống ở tầng 2');
+    const [frame1, frame2, frame3] = freeFrames;
+
+    // 7.1 Chống spam: user1 gửi đơn thứ nhất (CHO_DUYET)
+    const cap1 = await getSolvedCaptcha(ip);
+    const firstOrderRes = await inject({
+        method: 'POST',
+        url: '/api/bookings',
+        cookie: user1.cookie,
+        ip,
+        body: {
+            fullName: 'Nguyễn Văn An',
+            phone: '0901234561',
+            email: 'demo01@gmail.com',
+            unit: 'Khoa CNTT',
+            purpose: 'Kiểm thử chống spam đơn 1',
+            roomCode: frame1.roomCode,
+            date: frame1.date,
+            slotCode: frame1.slotCode,
+            ...cap1
+        }
+    });
+    assert.equal(firstOrderRes.status, 201);
+    const firstCode = firstOrderRes.json.order.code;
+
+    // user1 tiếp tục gửi đơn thứ hai trên khung khác khi đơn 1 vẫn CHO_DUYET -> bị chặn 409
+    const capSpam = await getSolvedCaptcha(ip);
+    const spamRes = await inject({
+        method: 'POST',
+        url: '/api/bookings',
+        cookie: user1.cookie,
+        ip,
+        body: {
+            fullName: 'Nguyễn Văn An',
+            phone: '0901234561',
+            email: 'demo01@gmail.com',
+            unit: 'Khoa CNTT',
+            purpose: 'Cố tình gửi đơn thứ hai khi đang chờ duyệt',
+            roomCode: frame2.roomCode,
+            date: frame2.date,
+            slotCode: frame2.slotCode,
+            ...capSpam
+        }
+    });
+    assert.equal(spamRes.status, 409);
+    assert.match(spamRes.json.error, new RegExp(firstCode));
+    assert.match(spamRes.json.error, /tránh spam/);
+
+    // 7.2 Đặt nhiều phòng / nhiều ca trong 1 đơn (NHIEU_PHONG) bằng user2
+    const capMulti = await getSolvedCaptcha(ip);
+    const multiRes = await inject({
+        method: 'POST',
+        url: '/api/bookings',
+        cookie: user2.cookie,
+        ip,
+        body: {
+            fullName: 'Trần Thị Bình',
+            phone: '0901234562',
+            email: 'demo02@gmail.com',
+            unit: 'Lớp K48-KTPM',
+            purpose: 'Tổ chức thi thực hành nhiều phòng',
+            items: [
+                { roomCode: frame2.roomCode, date: frame2.date, slotCode: frame2.slotCode },
+                { roomCode: frame3.roomCode, date: frame3.date, slotCode: frame3.slotCode }
+            ],
+            ...capMulti
+        }
+    });
+    assert.equal(multiRes.status, 201);
+    const multiCode = multiRes.json.order.code;
+    assert.equal(multiRes.json.order.registrationType, 'NHIEU_PHONG');
+    assert.equal(multiRes.json.order.items.length, 2);
+
+    // Cán bộ duyệt đơn NHIEU_PHONG -> cả 2 khung chuyển sang Đã có lịch
+    const approveMulti = await inject({
+        method: 'PATCH',
+        url: `/api/reviews/${multiCode}`,
+        cookie: staff.cookie,
+        ip,
+        body: { decision: 'approve' }
+    });
+    assert.equal(approveMulti.status, 200);
+    assert.equal(approveMulti.json.order.status, 'DA_DUYET');
+
+    const checkFrame2 = await inject({
+        method: 'GET',
+        url: `/api/rooms?date=${frame2.date}&slotCode=${frame2.slotCode}`,
+        ip
+    });
+    assert.equal(checkFrame2.json.find(r => r.code === frame2.roomCode).scheduleStatus, 'Đã có lịch');
+
+    // 7.3 Luồng Yêu cầu hủy phòng (YEU_CAU_HUY)
+    const reqCancelRes = await inject({
+        method: 'PATCH',
+        url: `/api/bookings/${multiCode}/request-cancel`,
+        cookie: user2.cookie,
+        ip,
+        body: { reason: 'Lớp thay đổi lịch thi sang tuần sau' }
+    });
+    assert.equal(reqCancelRes.status, 200);
+    assert.equal(reqCancelRes.json.order.status, 'YEU_CAU_HUY');
+    assert.equal(reqCancelRes.json.order.cancelRequestReason, 'Lớp thay đổi lịch thi sang tuần sau');
+
+    // Khi đang YEU_CAU_HUY, phòng vẫn giữ nguyên Đã có lịch cho đến khi cán bộ duyệt hủy
+    const checkWhileCancelReq = await inject({
+        method: 'GET',
+        url: `/api/rooms?date=${frame2.date}&slotCode=${frame2.slotCode}`,
+        ip
+    });
+    assert.equal(checkWhileCancelReq.json.find(r => r.code === frame2.roomCode).scheduleStatus, 'Đã có lịch');
+
+    // Đơn YEU_CAU_HUY xuất hiện trong hàng chờ xử lý của cán bộ
+    const queueRes = await inject({ method: 'GET', url: '/api/reviews', cookie: staff.cookie, ip });
+    assert.ok(queueRes.json.some(item => item.code === multiCode && item.status === 'YEU_CAU_HUY'));
+
+    // Cán bộ từ chối yêu cầu hủy -> đơn quay lại DA_DUYET và lưu cancelRejectNote
+    const rejectCancelRes = await inject({
+        method: 'PATCH',
+        url: `/api/reviews/${multiCode}`,
+        cookie: staff.cookie,
+        ip,
+        body: { decision: 'reject_cancel', reason: 'Đã sắp xếp giám thị, vui lòng giữ nguyên lịch' }
+    });
+    assert.equal(rejectCancelRes.status, 200);
+    assert.equal(rejectCancelRes.json.order.status, 'DA_DUYET');
+    assert.equal(rejectCancelRes.json.order.cancelRejectNote, 'Đã sắp xếp giám thị, vui lòng giữ nguyên lịch');
+
+    // user2 gửi lại yêu cầu hủy và lần này cán bộ chấp nhận hủy -> chuyển DA_HUY và giải phóng cả 2 phòng về Trống
+    const reqCancelAgain = await inject({
+        method: 'PATCH',
+        url: `/api/bookings/${multiCode}/request-cancel`,
+        cookie: user2.cookie,
+        ip,
+        body: { reason: 'Khoa đã có công văn hoãn thi chính thức' }
+    });
+    assert.equal(reqCancelAgain.status, 200);
+    assert.equal(reqCancelAgain.json.order.status, 'YEU_CAU_HUY');
+
+    const approveCancelRes = await inject({
+        method: 'PATCH',
+        url: `/api/reviews/${multiCode}`,
+        cookie: staff.cookie,
+        ip,
+        body: { decision: 'approve_cancel' }
+    });
+    assert.equal(approveCancelRes.status, 200);
+    assert.equal(approveCancelRes.json.order.status, 'DA_HUY');
+    assert.equal(approveCancelRes.json.order.cancelledBy, 'canbo_demo');
+    assert.equal(approveCancelRes.json.order.cancelledByRole, 'QUAN_LY');
+
+    const checkFreed2 = await inject({
+        method: 'GET',
+        url: `/api/rooms?date=${frame2.date}&slotCode=${frame2.slotCode}`,
+        ip
+    });
+    const checkFreed3 = await inject({
+        method: 'GET',
+        url: `/api/rooms?date=${frame3.date}&slotCode=${frame3.slotCode}`,
+        ip
+    });
+    assert.equal(checkFreed2.json.find(r => r.code === frame2.roomCode).scheduleStatus, 'Trống');
+    assert.equal(checkFreed3.json.find(r => r.code === frame3.roomCode).scheduleStatus, 'Trống');
+
+    // Kiểm tra Outbox ghi nhận các sự kiện hủy duyệt
+    const queued = [];
+    let job;
+    while ((job = bookings.claimReviewEmail())) {
+        queued.push(job);
+    }
+    const results = new Set(queued.filter(j => j.orderCode === multiCode).map(j => j.result));
+    assert.ok(results.has('YEU_CAU_HUY'), 'Outbox phải có email YEU_CAU_HUY');
+    assert.ok(results.has('TU_CHOI_HUY'), 'Outbox phải có email TU_CHOI_HUY');
+    assert.ok(results.has('DA_HUY'), 'Outbox phải có email DA_HUY');
+});
