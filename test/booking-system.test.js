@@ -273,8 +273,8 @@ test('3. Quy tắc gửi đơn: chặn ca đã qua, khung cố định/không kh
     const optRes = await inject({ method: 'GET', url: '/api/booking-options', cookie: user1.cookie, ip });
     const frames = optRes.json.frames;
     const sangFrame = frames.find(f => f.roomCode === 'D9-103' && f.slotCode === 'CA_SANG' && f.status === 'TRONG' && !f.expired);
-    const fixedFrame = frames.find(f => f.roomCode === 'D9-103' && f.status === 'CO_LICH_CO_DINH');
-    const unavailFrame = frames.find(f => f.roomCode === 'D9-103' && f.status === 'KHONG_KHA_DUNG');
+    const fixedFrame = frames.find(f => f.roomCode === 'D9-103' && f.status === 'CO_LICH_CO_DINH' && !f.expired);
+    const unavailFrame = frames.find(f => f.roomCode === 'D9-103' && f.status === 'KHONG_KHA_DUNG' && !f.expired);
     assert.ok(sangFrame && fixedFrame && unavailFrame);
 
     const contact1 = {

@@ -5,6 +5,8 @@ const access = document.getElementById('import-access');
 const login = document.getElementById('import-login');
 const summary = document.getElementById('import-status');
 const errors = document.getElementById('import-errors');
+const templateBuilding = document.getElementById('template-building');
+const templateDownloadLink = document.getElementById('template-download-link');
 const submit = form.querySelector('button[type="submit"]');
 const xlsxType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
@@ -78,6 +80,28 @@ async function initialize() {
         }
         access.textContent = '';
         dashboard.hidden = false;
+
+        if (templateBuilding && templateDownloadLink) {
+            const updateTemplateHref = () => {
+                const selected = templateBuilding.value;
+                templateDownloadLink.href = selected
+                    ? `/api/schedule-import/template.xlsx?building=${encodeURIComponent(selected)}`
+                    : '/api/schedule-import/template.xlsx';
+            };
+            templateBuilding.addEventListener('change', updateTemplateHref);
+            try {
+                const bRes = await fetch('/api/schedule-import/buildings', { cache: 'no-store' });
+                if (bRes.ok) {
+                    const buildings = await bRes.json();
+                    for (const { building, roomCount } of buildings) {
+                        templateBuilding.add(new Option(`Tòa ${building} (toàn bộ ${roomCount} phòng)`, building));
+                    }
+                }
+            } catch {
+                // Giữ mặc định tải mẫu tất cả tòa nhà nếu không tải được danh sách
+            }
+            updateTemplateHref();
+        }
     } catch {
         access.textContent = 'Không kiểm tra được quyền cán bộ. Vui lòng tải lại trang.';
     }

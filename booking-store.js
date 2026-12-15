@@ -310,22 +310,18 @@ transaction(() => {
     addFrame.run('D9-103', nextDay, 'CA_SANG', 'TRONG');
     addFrame.run('D9-103', dateFromToday(-1), 'CA_SANG', 'TRONG');
 
-    // Nạp sẵn lịch nền cho 20 phòng tầng 2–5 trong 7 ngày tới (theo giờ VN) và khung 2026-12-10..2026-12-16
-    const seedDates = new Set([
+    // Nạp sẵn lịch nền cho 20 phòng tầng 2–5 trong khung cố định 2026-12-10..2026-12-16
+    const fixedDemoDates = [
         '2026-12-10', '2026-12-11', '2026-12-12', '2026-12-13',
         '2026-12-14', '2026-12-15', '2026-12-16'
-    ]);
-    for (let offset = 0; offset < 7; offset++) {
-        seedDates.add(dateFromToday(offset));
-    }
-    const sortedSeedDates = [...seedDates].sort();
+    ];
     const seedSlots = ['CA_SANG', 'CA_CHIEU', 'CA_TOI'];
 
     for (let rIdx = 0; rIdx < floor2To5Rooms.length; rIdx++) {
         const [roomCode, , roomType] = floor2To5Rooms[rIdx];
         const isComputerLab = roomType.includes('máy tính');
-        for (let dIdx = 0; dIdx < sortedSeedDates.length; dIdx++) {
-            const useDate = sortedSeedDates[dIdx];
+        for (let dIdx = 0; dIdx < fixedDemoDates.length; dIdx++) {
+            const useDate = fixedDemoDates[dIdx];
             for (let sIdx = 0; sIdx < seedSlots.length; sIdx++) {
                 const slotCode = seedSlots[sIdx];
                 const bucket = (rIdx * 7 + dIdx * 3 + sIdx) % 20;
@@ -346,6 +342,102 @@ transaction(() => {
         }
     }
 });
+
+function stableHash(text) {
+    let hash = 2166136261;
+    for (let i = 0; i < text.length; i++) {
+        hash ^= text.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+    }
+    return hash >>> 0;
+}
+
+function defaultRoomMeta(roomCode) {
+    const h = stableHash(roomCode);
+    const upper = roomCode.toUpperCase();
+    const isLab = /(PM|LAB|MT)/.test(upper) || /(?:04|05)$/.test(upper) || (h % 4 === 0);
+    if (isLab) {
+        return {
+            roomType: 'Phòng thực hành máy tính',
+            capacity: h % 2 === 0 ? 45 : 40
+        };
+    }
+    const lectureCapacities = [36, 40, 50, 55, 60, 80];
+    return {
+        roomType: 'Phòng học',
+        capacity: lectureCapacities[h % lectureCapacities.length]
+    };
+}
+
+const sampleCourses = [
+    'Lịch giảng dạy chính khóa - ET3260 (Kỹ thuật phần mềm ứng dụng)',
+    'Lịch giảng dạy chính khóa - IT3011 (Cấu trúc dữ liệu & Giải thuật)',
+    'Lịch giảng dạy chính khóa - MI1114 (Giải tích I)',
+    'Lịch giảng dạy chính khóa - EM1170 (Pháp luật đại cương)',
+    'Lịch giảng dạy chính khóa - PH1110 (Vật lý đại cương I)',
+    'Lịch giảng dạy chính khóa - SSH1111 (Triết học Mác - Lênin)'
+];
+
+// Bổ sung an toàn (idempotent) trạng thái hoạt động và lịch nền 15 ngày (hôm nay -> +14 ngày) cho TOÀN BỘ tòa nhà trong PHONG.
+function seedAllBuildingsSchedule(daysAhead = 14) {
+    return transaction(() => {
+        const allRooms = db.prepare('SELECT code, active, capacity, room_type AS roomType FROM PHONG ORDER BY code').all();
+        const activateAndFillRoom = db.prepare(`
+            UPDATE PHONG
+            SET active = 1,
+                capacity = COALESCE(capacity, ?),
+                room_type = COALESCE(room_type, ?)
+            WHERE code = ?
+        `);
+        const insertFrameIgnore = db.prepare(`
+            INSERT OR IGNORE INTO LICH_PHONG (room_code, use_date, slot_code, status, note)
+            VALUES (?, ?, ?, ?, ?)
+        `);
+
+        const targetDates = [];
+        for (let offset = 0; offset <= daysAhead; offset++) {
+            targetDates.push(dateFromToday(offset));
+        }
+        const slotCodes = ['CA_SANG', 'CA_CHIEU', 'CA_TOI'];
+
+        let roomsActivated = 0;
+        let framesInserted = 0;
+
+        for (const room of allRooms) {
+            const meta = defaultRoomMeta(room.code);
+            const effectiveType = room.roomType || meta.roomType;
+            if (room.active === 0 || room.capacity === null || room.roomType === null) {
+                activateAndFillRoom.run(meta.capacity, meta.roomType, room.code);
+                if (room.active === 0) roomsActivated++;
+            }
+
+            const isComputerLab = effectiveType.toLowerCase().includes('máy tính');
+            for (const useDate of targetDates) {
+                for (const slotCode of slotCodes) {
+                    const h = stableHash(`${room.code}|${useDate}|${slotCode}`);
+                    const bucket = h % 20;
+                    let status;
+                    let note;
+                    if (bucket === 19) {
+                        status = 'KHONG_KHA_DUNG';
+                        note = 'Bảo trì định kỳ thiết bị phòng';
+                    } else if (bucket >= 13) {
+                        status = 'CO_LICH_CO_DINH';
+                        note = sampleCourses[h % sampleCourses.length];
+                    } else {
+                        status = 'TRONG';
+                        note = isComputerLab ? 'Phòng máy mở đăng ký thực hành' : 'Mở đăng ký sử dụng phòng';
+                    }
+                    const res = insertFrameIgnore.run(room.code, useDate, slotCode, status, note);
+                    if (res.changes > 0) framesInserted++;
+                }
+            }
+        }
+        return { roomsActivated, framesInserted, totalRooms: allRooms.length, daysCount: targetDates.length };
+    });
+}
+
+seedAllBuildingsSchedule(14);
 
 const roomDetails = db.prepare('SELECT code, active, capacity, room_type AS roomType, demo FROM PHONG');
 const slotByCode = db.prepare(`
@@ -751,6 +843,13 @@ function addWorkingDays(isoDate, workingDays) {
     return cursor.toISOString().slice(0, 10);
 }
 
+const activeOrdersFromDateStmt = db.prepare(`
+    SELECT c.room_code AS roomCode, c.use_date AS date, c.slot_code AS slotCode,
+        d.user_id AS userId, d.status
+    FROM CHI_TIET_DON_DANG_KY c JOIN DON_DANG_KY d ON d.code = c.order_code
+    WHERE c.use_date >= ? AND d.status IN ('CHO_DUYET', 'DA_DUYET', 'YEU_CAU_HUY')
+`);
+
 function getOptions(userId) {
     const slotList = slots.all();
     const slotStartByCode = new Map(slotList.map(slot => [slot.code, slot.startTime]));
@@ -758,6 +857,15 @@ function getOptions(userId) {
     const minAdvanceDays = getMinAdvanceDays();
     const minAllowedDate = minAdvanceDays > 0 ? addWorkingDays(today, minAdvanceDays) : null;
     const blockingPendingOrder = userId ? (userPendingOrderStmt.get(userId) ?? null) : null;
+
+    const ordersByFrame = new Map();
+    for (const row of activeOrdersFromDateStmt.all(today)) {
+        const key = `${row.roomCode}|${row.date}|${row.slotCode}`;
+        const list = ordersByFrame.get(key);
+        if (list) list.push(row);
+        else ordersByFrame.set(key, [row]);
+    }
+
     return {
         minAdvanceDays,
         minAllowedDate,
@@ -765,7 +873,7 @@ function getOptions(userId) {
         rooms: roomDetails.all().filter(room => room.active),
         slots: slotList,
         frames: frameOptions.all(today).map(frame => {
-            const orders = activeOrders.all(frame.roomCode, frame.date, frame.slotCode);
+            const orders = ordersByFrame.get(`${frame.roomCode}|${frame.date}|${frame.slotCode}`) ?? [];
             const reserved = orders.some(order => isReservedStatus(order.status));
             const pending = orders.some(order => order.status === 'CHO_DUYET' && order.userId !== userId);
             const startTime = slotStartByCode.get(frame.slotCode);
@@ -1254,6 +1362,23 @@ function resetUserPassword({ username, email, newPassword }) {
     });
 }
 
+function getRoomsWithBuildings() {
+    const codeToBuilding = new Map();
+    for (const group of catalog.groups) {
+        if (group.name === 'Sân thể thao') continue;
+        for (const entry of group.entries) {
+            codeToBuilding.set(entry.code, group.name);
+        }
+    }
+    return roomDetails.all()
+        .map(room => ({
+            ...room,
+            building: codeToBuilding.get(room.code) || (room.code.includes('-') ? room.code.split('-')[0] : room.code)
+        }))
+        .sort((a, b) => a.building.localeCompare(b.building, 'vi', { numeric: true })
+            || a.code.localeCompare(b.code, 'vi', { numeric: true }));
+}
+
 module.exports = {
     roomDetails, getOptions, createOrder, ordersForUser, orderForUser, cancelOrder,
     requestCancelApprovedOrder,
@@ -1261,5 +1386,6 @@ module.exports = {
     slots, slotByCode, scheduleFrames, importSchedule,
     listBookingRecords, getBookingRecord, claimReviewEmail, settleReviewEmail, retryFailedReviewEmails,
     formatOrderEmail, getMinAdvanceDays, addWorkingDays,
-    getUserByUsername, authenticateUser, registerUser, resetUserPassword
+    getUserByUsername, authenticateUser, registerUser, resetUserPassword,
+    seedAllBuildingsSchedule, dateFromToday, getRoomsWithBuildings
 };

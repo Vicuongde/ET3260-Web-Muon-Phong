@@ -1,7 +1,192 @@
 const express = require('express');
-const path = require('node:path');
+const { deflateRawSync } = require('node:zlib');
 const { default: readWorkbook } = require('read-excel-file/node');
 const bookings = require('./booking-store');
+
+const crcTable = (() => {
+    const table = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+        let c = i;
+        for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+        table[i] = c >>> 0;
+    }
+    return table;
+})();
+
+function crc32(buffer) {
+    let crc = 0xFFFFFFFF;
+    for (let i = 0; i < buffer.length; i++) {
+        crc = crcTable[(crc ^ buffer[i]) & 0xFF] ^ (crc >>> 8);
+    }
+    return (crc ^ 0xFFFFFFFF) >>> 0;
+}
+
+function escapeXml(value) {
+    return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&apos;');
+}
+
+function excelColumnName(index) {
+    let n = index + 1;
+    let name = '';
+    while (n > 0) {
+        const rem = (n - 1) % 26;
+        name = String.fromCharCode(65 + rem) + name;
+        n = Math.floor((n - 1) / 26);
+    }
+    return name;
+}
+
+function buildZip(entries) {
+    const localParts = [];
+    const centralParts = [];
+    let offset = 0;
+
+    for (const { name, data } of entries) {
+        const nameBuf = Buffer.from(name, 'utf8');
+        const rawBuf = Buffer.isBuffer(data) ? data : Buffer.from(data, 'utf8');
+        const compressed = deflateRawSync(rawBuf);
+        const crc = crc32(rawBuf);
+
+        const localHeader = Buffer.alloc(30);
+        localHeader.writeUInt32LE(0x04034B50, 0);
+        localHeader.writeUInt16LE(20, 4);
+        localHeader.writeUInt16LE(0x0800, 6);
+        localHeader.writeUInt16LE(8, 8);
+        localHeader.writeUInt32LE(crc, 14);
+        localHeader.writeUInt32LE(compressed.length, 18);
+        localHeader.writeUInt32LE(rawBuf.length, 22);
+        localHeader.writeUInt16LE(nameBuf.length, 26);
+
+        localParts.push(localHeader, nameBuf, compressed);
+
+        const centralHeader = Buffer.alloc(46);
+        centralHeader.writeUInt32LE(0x02014B50, 0);
+        centralHeader.writeUInt16LE(20, 4);
+        centralHeader.writeUInt16LE(20, 6);
+        centralHeader.writeUInt16LE(0x0800, 8);
+        centralHeader.writeUInt16LE(8, 10);
+        centralHeader.writeUInt32LE(crc, 16);
+        centralHeader.writeUInt32LE(compressed.length, 20);
+        centralHeader.writeUInt32LE(rawBuf.length, 24);
+        centralHeader.writeUInt16LE(nameBuf.length, 28);
+        centralHeader.writeUInt32LE(offset, 42);
+
+        centralParts.push(centralHeader, nameBuf);
+        offset += localHeader.length + nameBuf.length + compressed.length;
+    }
+
+    const centralDir = Buffer.concat(centralParts);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054B50, 0);
+    eocd.writeUInt16LE(entries.length, 8);
+    eocd.writeUInt16LE(entries.length, 10);
+    eocd.writeUInt32LE(centralDir.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+
+    return Buffer.concat([...localParts, centralDir, eocd]);
+}
+
+function buildXlsxBuffer(sheetName, rows) {
+    const sheetRowsXml = rows.map((cells, rIdx) => {
+        const rowNum = rIdx + 1;
+        const cellsXml = cells.map((value, cIdx) => {
+            if (value === null || value === undefined || value === '') return '';
+            const ref = `${excelColumnName(cIdx)}${rowNum}`;
+            if (typeof value === 'number' && Number.isFinite(value)) {
+                return `<c r="${ref}"><v>${value}</v></c>`;
+            }
+            return `<c r="${ref}" t="inlineStr"><is><t>${escapeXml(value)}</t></is></c>`;
+        }).join('');
+        return `<row r="${rowNum}">${cellsXml}</row>`;
+    }).join('');
+
+    const contentTypesXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        + '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        + '<Default Extension="xml" ContentType="application/xml"/>'
+        + '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+        + '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        + '</Types>';
+
+    const relsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        + '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+        + '</Relationships>';
+
+    const workbookXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        + '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        + `<sheets><sheet name="${escapeXml(sheetName)}" sheetId="1" r:id="rId1"/></sheets>`
+        + '</workbook>';
+
+    const workbookRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        + '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+        + '</Relationships>';
+
+    const sheetXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        + '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        + `<sheetData>${sheetRowsXml}</sheetData>`
+        + '</worksheet>';
+
+    return buildZip([
+        { name: '[Content_Types].xml', data: contentTypesXml },
+        { name: '_rels/.rels', data: relsXml },
+        { name: 'xl/workbook.xml', data: workbookXml },
+        { name: 'xl/_rels/workbook.xml.rels', data: workbookRelsXml },
+        { name: 'xl/worksheets/sheet1.xml', data: sheetXml }
+    ]);
+}
+
+function buildTemplateWorkbook(buildingFilter = '') {
+    const allRooms = bookings.getRoomsWithBuildings().filter(room => room.active);
+    const trimmedFilter = typeof buildingFilter === 'string' ? buildingFilter.trim() : '';
+
+    let selectedRooms;
+    if (trimmedFilter) {
+        selectedRooms = allRooms.filter(room => room.building.toLowerCase() === trimmedFilter.toLowerCase());
+    } else {
+        // Lấy mẫu đại diện (tối đa 2 phòng mỗi tòa) trên TOÀN BỘ các tòa nhà trong bảng PHONG
+        const countByBuilding = new Map();
+        selectedRooms = [];
+        for (const room of allRooms) {
+            const count = countByBuilding.get(room.building) ?? 0;
+            if (count < 2) {
+                selectedRooms.push(room);
+                countByBuilding.set(room.building, count + 1);
+            }
+        }
+    }
+
+    const sampleDate = bookings.dateFromToday(1);
+    const slotCodes = ['CA_SANG', 'CA_CHIEU', 'CA_TOI'];
+    const headerRow = ['Mã phòng', 'Ngày', 'Ca', 'Tình trạng', 'Loại phòng', 'Sức chứa', 'Ghi chú'];
+    const dataRows = [headerRow];
+
+    for (const room of selectedRooms) {
+        for (const slotCode of slotCodes) {
+            const note = slotCode === 'CA_SANG'
+                ? `Mở đăng ký tòa ${room.building}`
+                : (slotCode === 'CA_CHIEU' ? 'Lịch giảng dạy chính khóa' : 'Mở đăng ký buổi tối');
+            const status = slotCode === 'CA_CHIEU' ? 'CO_DINH' : 'TRONG';
+            dataRows.push([
+                room.code,
+                sampleDate,
+                slotCode,
+                status,
+                room.roomType || 'Phòng học',
+                room.capacity ?? 50,
+                note
+            ]);
+        }
+    }
+
+    return buildXlsxBuffer('LichPhong', dataRows);
+}
 
 const xlsxType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const requiredHeaders = ['Mã phòng', 'Ngày', 'Ca', 'Tình trạng'];
@@ -165,8 +350,27 @@ function registerScheduleImportRoutes(app, requireUser, requireStaff, isValidDat
         res.set('Cache-Control', 'no-store');
         next();
     }, requireUser, requireStaff);
-    app.get(endpoint + '/template.xlsx', (_req, res) => {
-        res.download(path.join(__dirname, 'templates', 'lich-phong-mau.xlsx'));
+    app.get(endpoint + '/buildings', (_req, res) => {
+        const counts = new Map();
+        for (const room of bookings.getRoomsWithBuildings()) {
+            if (!room.active) continue;
+            counts.set(room.building, (counts.get(room.building) ?? 0) + 1);
+        }
+        const list = [...counts.entries()]
+            .map(([building, roomCount]) => ({ building, roomCount }))
+            .sort((a, b) => a.building.localeCompare(b.building, 'vi', { numeric: true }));
+        return res.json(list);
+    });
+
+    app.get(endpoint + '/template.xlsx', (req, res) => {
+        const building = typeof req.query.building === 'string' ? req.query.building.trim() : '';
+        const buffer = buildTemplateWorkbook(building);
+        const safeSlug = building
+            ? building.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9_-]+/g, '_')
+            : 'tat-ca-toa';
+        res.setHeader('Content-Type', xlsxType);
+        res.setHeader('Content-Disposition', `attachment; filename="lich-phong-mau-${safeSlug}.xlsx"`);
+        return res.send(buffer);
     });
 
     const upload = express.raw({ type: xlsxType, limit: '2mb', inflate: false });
