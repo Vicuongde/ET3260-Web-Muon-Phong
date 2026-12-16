@@ -444,6 +444,8 @@ test('4. Xét duyệt, tự động từ chối đơn trùng, từ chối thủ 
     assert.equal(selfCancelRes.status, 200);
     assert.equal(selfCancelRes.json.status, 'DA_HUY');
     assert.equal(selfCancelRes.json.cancelledByRole, 'NGUOI_DANG_KY');
+    // Dịch thời điểm hủy lùi 65s để không ảnh hưởng bước tạo đơn ở Test 5 (Cooldown 60s được kiểm thử riêng ở Test 8)
+    bookings._shiftCancelledAtForTest(selfCode, 65);
 
     // Cán bộ hủy đơn đã duyệt DK000101 -> vai_tro_nguoi_huy = 'QUAN_LY' và giữ nguyên vết duyệt cũ
     const staffCancelRes = await inject({
@@ -838,4 +840,128 @@ test('7. Phase 5: Chống spam đơn chờ, đặt nhiều phòng (NHIEU_PHONG) 
     assert.ok(results.has('YEU_CAU_HUY'), 'Outbox phải có email YEU_CAU_HUY');
     assert.ok(results.has('TU_CHOI_HUY'), 'Outbox phải có email TU_CHOI_HUY');
     assert.ok(results.has('DA_HUY'), 'Outbox phải có email DA_HUY');
+});
+
+test('8. Hủy đơn phân tầng 2 cấp & Chống spam: Không gửi mail tự hủy CHO_DUYET, Cooldown 60s & Quota 3 lần/ngày', async () => {
+    const ip = '10.0.8.1';
+    const capReg = await getSolvedCaptcha(ip);
+    const regRes = await inject({
+        method: 'POST',
+        url: '/api/register',
+        ip,
+        body: {
+            username: 'sv_cancel_quota',
+            password: 'Password123',
+            fullName: 'Lê Minh C',
+            email: 'leminhc@gmail.com',
+            phone: '0911223344',
+            unit: 'Lớp K49-KTPM',
+            ...capReg
+        }
+    });
+    assert.equal(regRes.status, 201);
+
+    const user = await login('sv_cancel_quota', 'Password123', ip);
+    assert.equal(user.status, 200);
+
+    const optRes = await inject({ method: 'GET', url: '/api/booking-options', cookie: user.cookie, ip });
+    const freeFrames = optRes.json.frames.filter(
+        f => f.roomCode.startsWith('D3-') && f.status === 'TRONG' && !f.reserved && !f.expired
+    );
+    assert.ok(freeFrames.length >= 4, 'Phải có ít nhất 4 khung trống ở tòa D3');
+
+    const submitOne = async (frame, purpose) => {
+        const cap = await getSolvedCaptcha(ip);
+        return inject({
+            method: 'POST',
+            url: '/api/bookings',
+            cookie: user.cookie,
+            ip,
+            body: {
+                fullName: 'Lê Minh C',
+                phone: '0911223344',
+                email: 'leminhc@gmail.com',
+                unit: 'Lớp K49-KTPM',
+                purpose,
+                roomCode: frame.roomCode,
+                date: frame.date,
+                slotCode: frame.slotCode,
+                ...cap
+            }
+        });
+    };
+
+    // 8.1 Tự hủy đơn CHO_DUYET lần 1 -> thành công, KHÔNG sinh email DA_HUY vào Outbox
+    const ord1 = await submitOne(freeFrames[0], 'Tự học nhóm lần 1');
+    assert.equal(ord1.status, 201);
+    const code1 = ord1.json.order.code;
+
+    // Dọn sạch email CHO_DUYET trước khi tự hủy
+    while (bookings.claimReviewEmail()) { /* drain */ }
+
+    const cancel1 = await inject({
+        method: 'PATCH',
+        url: `/api/bookings/${code1}/cancel`,
+        cookie: user.cookie,
+        ip,
+        body: { reason: 'Chọn nhầm phòng' }
+    });
+    assert.equal(cancel1.status, 200);
+    assert.equal(cancel1.json.status, 'DA_HUY');
+    assert.equal(cancel1.json.cancelledBy, 'Lê Minh C');
+    assert.equal(cancel1.json.cancelledByRole, 'NGUOI_DANG_KY');
+    assert.equal(cancel1.json.cancellationReason, 'Chọn nhầm phòng');
+    assert.equal(cancel1.json.daily_cancel_used, 1);
+    assert.equal(cancel1.json.daily_cancel_limit, 3);
+    assert.ok(cancel1.json.cooldown_remaining_seconds > 0);
+
+    // Xác nhận KHÔNG tạo email thông báo DA_HUY cho đơn tự hủy ở trạng thái CHO_DUYET
+    assert.equal(bookings.claimReviewEmail(), undefined, 'Không được tạo email/webhook khi tự hủy đơn CHO_DUYET');
+
+    // Kiểm tra GET /api/bookings trả về thông tin hạn mức
+    const listRes = await inject({ method: 'GET', url: '/api/bookings', cookie: user.cookie, ip });
+    assert.equal(listRes.status, 200);
+    assert.equal(listRes.json.daily_cancel_used, 1);
+    assert.equal(listRes.json.daily_cancel_limit, 3);
+    assert.ok(listRes.json.cooldown_remaining_seconds > 0);
+    assert.ok(Array.isArray(listRes.json.orders));
+
+    // 8.2 Chốt chặn Cooldown 60 giây: gửi đơn mới ngay lập tức -> bị chặn 429
+    const blockedByCooldown = await submitOne(freeFrames[1], 'Gửi lại ngay khi đang cooldown');
+    assert.equal(blockedByCooldown.status, 429);
+    assert.match(blockedByCooldown.json.error, /Vui lòng đợi \d+ giây nữa/);
+    assert.ok(blockedByCooldown.json.cooldown_remaining_seconds > 0);
+
+    // Sau khi hết 60 giây -> được gửi đơn mới bình thường
+    bookings._shiftCancelledAtForTest(code1, 61);
+    const ord2 = await submitOne(freeFrames[1], 'Tự học nhóm lần 2');
+    assert.equal(ord2.status, 201);
+    const code2 = ord2.json.order.code;
+
+    // 8.3 Chốt chặn Quota 3 lần/ngày: hủy lần 2, lần 3 thành công -> lần 4 bị chặn 429
+    const cancel2 = await inject({ method: 'PATCH', url: `/api/bookings/${code2}/cancel`, cookie: user.cookie, ip });
+    assert.equal(cancel2.status, 200);
+    assert.equal(cancel2.json.daily_cancel_used, 2);
+    assert.equal(cancel2.json.cancellationReason, 'Người đăng ký tự hủy yêu cầu đang chờ duyệt');
+
+    bookings._shiftCancelledAtForTest(code2, 61);
+    const ord3 = await submitOne(freeFrames[2], 'Tự học nhóm lần 3');
+    assert.equal(ord3.status, 201);
+    const code3 = ord3.json.order.code;
+
+    const cancel3 = await inject({ method: 'PATCH', url: `/api/bookings/${code3}/cancel`, cookie: user.cookie, ip });
+    assert.equal(cancel3.status, 200);
+    assert.equal(cancel3.json.daily_cancel_used, 3);
+
+    bookings._shiftCancelledAtForTest(code3, 61);
+    const ord4 = await submitOne(freeFrames[3], 'Tự học nhóm lần 4');
+    assert.equal(ord4.status, 201);
+    const code4 = ord4.json.order.code;
+
+    const cancel4Blocked = await inject({ method: 'PATCH', url: `/api/bookings/${code4}/cancel`, cookie: user.cookie, ip });
+    assert.equal(cancel4Blocked.status, 429);
+    assert.equal(
+        cancel4Blocked.json.error,
+        'Bạn đã vượt quá số lần tự hủy đơn trong ngày (tối đa 3 lần). Vui lòng liên hệ Phòng KHĐT-KT nếu cần hỗ trợ.'
+    );
 });

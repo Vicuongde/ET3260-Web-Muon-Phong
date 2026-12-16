@@ -614,11 +614,56 @@ const maxOrderSeq = db.prepare(`
         AND SUBSTR(code, 3) NOT GLOB '*[^0-9]*'
 `);
 const addDetail = db.prepare('INSERT INTO CHI_TIET_DON_DANG_KY (order_code, room_code, use_date, slot_code) VALUES (?, ?, ?, ?)');
+const DAILY_CANCEL_LIMIT = 3;
+const CANCEL_COOLDOWN_SECONDS = 60;
+
 const cancelPendingOrder = db.prepare(`
     UPDATE DON_DANG_KY
-    SET status = 'DA_HUY', cancelled_by = ?, vai_tro_nguoi_huy = 'NGUOI_DANG_KY', cancelled_at = ?
+    SET status = 'DA_HUY', cancelled_by = ?, vai_tro_nguoi_huy = 'NGUOI_DANG_KY', cancelled_at = ?, cancellation_reason = ?
     WHERE user_id = ? AND code = ? AND status = 'CHO_DUYET'
 `);
+const dailySelfCancelCountStmt = db.prepare(`
+    SELECT COUNT(*) AS cnt
+    FROM DON_DANG_KY
+    WHERE user_id = ? AND status = 'DA_HUY' AND vai_tro_nguoi_huy = 'NGUOI_DANG_KY'
+        AND cancelled_at BETWEEN ? AND ?
+`);
+const latestSelfCancelStmt = db.prepare(`
+    SELECT cancelled_at AS cancelledAt
+    FROM DON_DANG_KY
+    WHERE user_id = ? AND status = 'DA_HUY' AND vai_tro_nguoi_huy = 'NGUOI_DANG_KY'
+        AND cancelled_at IS NOT NULL
+    ORDER BY cancelled_at DESC
+    LIMIT 1
+`);
+
+function getCancelPolicyStatus(userId, nowMs = Date.now()) {
+    if (!userId) {
+        return {
+            daily_cancel_used: 0,
+            daily_cancel_limit: DAILY_CANCEL_LIMIT,
+            cooldown_remaining_seconds: 0
+        };
+    }
+    const todayVN = arrivalDate.format(new Date(nowMs));
+    const dayStartIso = new Date(`${todayVN}T00:00:00+07:00`).toISOString();
+    const dayEndIso = new Date(`${todayVN}T23:59:59.999+07:00`).toISOString();
+    const used = dailySelfCancelCountStmt.get(userId, dayStartIso, dayEndIso)?.cnt ?? 0;
+
+    let cooldownRemaining = 0;
+    const latest = latestSelfCancelStmt.get(userId);
+    if (latest?.cancelledAt) {
+        const elapsedSeconds = (nowMs - Date.parse(latest.cancelledAt)) / 1000;
+        if (elapsedSeconds >= 0 && elapsedSeconds < CANCEL_COOLDOWN_SECONDS) {
+            cooldownRemaining = Math.ceil(CANCEL_COOLDOWN_SECONDS - elapsedSeconds);
+        }
+    }
+    return {
+        daily_cancel_used: used,
+        daily_cancel_limit: DAILY_CANCEL_LIMIT,
+        cooldown_remaining_seconds: cooldownRemaining
+    };
+}
 const requestCancelStmt = db.prepare(`
     UPDATE DON_DANG_KY
     SET status = 'YEU_CAU_HUY', cancel_requested_at = ?, cancel_request_reason = ?, cancel_reject_note = NULL
@@ -891,6 +936,7 @@ function getOptions(userId) {
     const minAdvanceDays = getMinAdvanceDays();
     const minAllowedDate = minAdvanceDays > 0 ? addWorkingDays(today, minAdvanceDays) : null;
     const blockingPendingOrder = userId ? (userPendingOrderStmt.get(userId) ?? null) : null;
+    const cancelPolicy = getCancelPolicyStatus(userId);
 
     const ordersByFrame = new Map();
     for (const row of activeOrdersFromDateStmt.all(today)) {
@@ -904,6 +950,7 @@ function getOptions(userId) {
         minAdvanceDays,
         minAllowedDate,
         blockingPendingOrder,
+        ...cancelPolicy,
         rooms: roomDetails.all().filter(room => room.active),
         slots: slotList,
         frames: frameOptions.all(today).map(frame => {
@@ -981,12 +1028,23 @@ function createOrder(userId, data) {
             if (orders.length > 0) hasOtherPending = true;
         }
 
-        // Cơ chế chống spam: mỗi tài khoản chỉ được có tối đa 1 đơn đang chờ xử lý (CHO_DUYET hoặc YEU_CAU_HUY)
+        // Cơ chế chống spam 1: mỗi tài khoản chỉ được có tối đa 1 đơn đang chờ xử lý (CHO_DUYET hoặc YEU_CAU_HUY)
         const existingPending = userPendingOrderStmt.get(userId);
         if (existingPending) {
             const pendingLabel = existingPending.status === 'YEU_CAU_HUY' ? 'Chờ duyệt hủy' : 'Chờ duyệt';
             return {
+                status: 409,
                 error: `Bạn đang có đơn ${existingPending.code} ở trạng thái ${pendingLabel}. Vui lòng chờ cán bộ xét duyệt (Đã duyệt hoặc Từ chối) trước khi đăng ký lượt tiếp theo để tránh spam.`
+            };
+        }
+
+        // Cơ chế chống spam 2: Cooldown 60 giây sau khi người đăng ký tự hủy đơn CHO_DUYET
+        const cancelPolicy = getCancelPolicyStatus(userId);
+        if (cancelPolicy.cooldown_remaining_seconds > 0) {
+            return {
+                status: 429,
+                cooldown_remaining_seconds: cancelPolicy.cooldown_remaining_seconds,
+                error: `Bạn vừa tự hủy một đơn đăng ký. Vui lòng đợi ${cancelPolicy.cooldown_remaining_seconds} giây nữa trước khi gửi yêu cầu đăng ký mới để tránh spam.`
             };
         }
 
@@ -1006,13 +1064,39 @@ function createOrder(userId, data) {
     });
 }
 
-function cancelOrder(userId, code) {
+function cancelOrder(userId, code, reason = '') {
     return transaction(() => {
-        const changed = cancelPendingOrder.run(userId, new Date().toISOString(), userId, code);
         const order = orderForUser.get(userId, code);
         if (!order) return { status: 404, error: 'Không tìm thấy đơn.' };
+        if (order.status !== 'CHO_DUYET') {
+            return { status: 409, error: 'Chỉ hủy được đơn đang chờ duyệt.' };
+        }
+        if (orderHasAnyStartedSlot(order)) {
+            return { status: 409, error: 'Không thể tự hủy vì ca sử dụng đã bắt đầu.' };
+        }
+
+        const policyBefore = getCancelPolicyStatus(userId);
+        if (policyBefore.daily_cancel_used >= DAILY_CANCEL_LIMIT) {
+            return {
+                status: 429,
+                error: 'Bạn đã vượt quá số lần tự hủy đơn trong ngày (tối đa 3 lần). Vui lòng liên hệ Phòng KHĐT-KT nếu cần hỗ trợ.'
+            };
+        }
+
+        const now = new Date().toISOString();
+        const cancelReason = (typeof reason === 'string' && reason.trim())
+            ? reason.trim().slice(0, 500)
+            : 'Người đăng ký tự hủy yêu cầu đang chờ duyệt';
+        const cancelledByName = order.fullName || userId;
+        const changed = cancelPendingOrder.run(cancelledByName, now, cancelReason, userId, code);
         if (!changed.changes) return { status: 409, error: 'Chỉ hủy được đơn đang chờ duyệt.' };
-        return { order: queueReviewResult(order, 'DA_HUY') };
+
+        // Cấp 1: Không tạo email/webhook thông báo cho cán bộ khi người dùng tự hủy đơn CHO_DUYET
+        const updatedOrder = orderForUser.get(userId, code);
+        return {
+            order: updatedOrder,
+            ...getCancelPolicyStatus(userId)
+        };
     });
 }
 
@@ -1250,6 +1334,9 @@ function reviewOrder(staffId, code, decision, reason) {
             return { order: queueReviewResult(orderByCode.get(code), 'TU_CHOI_HUY'), rejectedConflicts: 0 };
         }
 
+        if (order.status === 'DA_HUY' && order.cancelledByRole === 'NGUOI_DANG_KY') {
+            return { status: 409, error: 'Người đăng ký đã tự hủy yêu cầu này trước đó.' };
+        }
         if (order.status !== 'CHO_DUYET') return { status: 409, error: 'Đơn này đã kết thúc xử lý.' };
 
         if (decision === 'reject') {
@@ -1413,9 +1500,14 @@ function getRoomsWithBuildings() {
             || a.code.localeCompare(b.code, 'vi', { numeric: true }));
 }
 
+function _shiftCancelledAtForTest(code, secondsAgo) {
+    const shifted = new Date(Date.now() - secondsAgo * 1000).toISOString();
+    return db.prepare('UPDATE DON_DANG_KY SET cancelled_at = ? WHERE code = ?').run(shifted, code).changes;
+}
+
 module.exports = {
     roomDetails, getOptions, createOrder, ordersForUser, orderForUser, cancelOrder,
-    requestCancelApprovedOrder,
+    requestCancelApprovedOrder, getCancelPolicyStatus, _shiftCancelledAtForTest,
     listReviewQueue, getReview, reviewOrder, cancelApprovedOrder, getStaffRoomSchedule,
     slots, slotByCode, scheduleFrames, importSchedule,
     listBookingRecords, getBookingRecord, claimReviewEmail, settleReviewEmail, retryFailedReviewEmails,

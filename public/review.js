@@ -523,6 +523,18 @@ async function openOrder(code) {
     try {
         const result = await api(`/api/reviews/${encodeURIComponent(code)}`);
         if (version !== selection) return;
+        if (result.order.status === 'DA_HUY' && result.order.cancelledByRole === 'NGUOI_DANG_KY') {
+            selectedCode = null;
+            detail.hidden = true;
+            feedback.textContent = 'Người đăng ký đã tự hủy yêu cầu này trước đó.';
+            try {
+                const queue = await api('/api/reviews');
+                renderQueue(queue);
+            } catch {
+                // Giữ nguyên thông báo nhẹ nhàng nếu không tải lại được ngay
+            }
+            return;
+        }
         selectedCode = code;
         renderDetails(result);
         detail.hidden = false;
@@ -602,7 +614,19 @@ form.addEventListener('submit', async event => {
             feedback.textContent += ' Hãy tải lại trang để cập nhật danh sách.';
         }
     } catch (error) {
-        formStatus.textContent = error.message;
+        if (error.message && error.message.includes('Người đăng ký đã tự hủy')) {
+            selectedCode = null;
+            detail.hidden = true;
+            feedback.textContent = 'Người đăng ký đã tự hủy yêu cầu này trước đó.';
+            try {
+                const queue = await api('/api/reviews');
+                renderQueue(queue);
+            } catch {
+                // Bỏ qua lỗi tải lại phụ
+            }
+        } else {
+            formStatus.textContent = error.message;
+        }
     } finally {
         processing = false;
         rejectButton.disabled = false;

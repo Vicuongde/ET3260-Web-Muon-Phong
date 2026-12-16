@@ -22,6 +22,16 @@ const cancelReqReason = document.getElementById('cancel-request-reason');
 const cancelReqError = document.getElementById('cancel-request-error');
 const cancelReqSubmit = document.getElementById('cancel-request-submit');
 const cancelReqClose = document.getElementById('cancel-request-close');
+const cancelQuotaBar = document.getElementById('cancel-quota-bar');
+const cancelQuotaCount = document.getElementById('cancel-quota-count');
+const cancelQuotaNote = document.getElementById('cancel-quota-note');
+const selfCancelModal = document.getElementById('self-cancel-modal');
+const selfCancelSubtitle = document.getElementById('self-cancel-subtitle');
+const selfCancelForm = document.getElementById('self-cancel-form');
+const selfCancelReason = document.getElementById('self-cancel-reason');
+const selfCancelError = document.getElementById('self-cancel-error');
+const selfCancelSubmit = document.getElementById('self-cancel-submit');
+const selfCancelClose = document.getElementById('self-cancel-close');
 const orderDetail = document.getElementById('order-detail');
 const orderDetailStatus = document.getElementById('order-detail-status');
 const orderDetailFields = document.getElementById('order-detail-fields');
@@ -64,6 +74,10 @@ let activeOrderStatusFilter = '';
 let currentProfile = null;
 let activeDetailCode = null;
 let activeCancelReqOrder = null;
+let activeSelfCancelOrder = null;
+let dailyCancelUsed = 0;
+let dailyCancelLimit = 3;
+let cooldownRemainingSeconds = 0;
 let detailAbortController;
 
 const displayDate = date => date.split('-').reverse().join('/');
@@ -438,10 +452,22 @@ function renderFilteredHistory() {
         buttons.append(detailButton);
 
         if (order.status === 'CHO_DUYET') {
-            const pendingNote = document.createElement('span');
-            pendingNote.className = 'order-action-note';
-            pendingNote.textContent = 'Đang chờ cán bộ xét duyệt';
-            buttons.append(pendingNote);
+            const quotaExhausted = dailyCancelUsed >= dailyCancelLimit;
+            const cancelBtn = document.createElement('button');
+            cancelBtn.type = 'button';
+            cancelBtn.className = 'self-cancel-btn';
+            cancelBtn.textContent = 'Hủy yêu cầu';
+            cancelBtn.disabled = quotaExhausted;
+            if (!quotaExhausted) {
+                cancelBtn.addEventListener('click', () => openSelfCancelModal(order));
+            }
+            buttons.append(cancelBtn);
+            if (quotaExhausted) {
+                const exhaustedNote = document.createElement('span');
+                exhaustedNote.className = 'order-action-note';
+                exhaustedNote.textContent = `Đã hết lượt tự hủy trong ngày (${dailyCancelUsed}/${dailyCancelLimit}). Liên hệ Phòng KHĐT-KT nếu cần hỗ trợ.`;
+                buttons.append(exhaustedNote);
+            }
         } else if (order.status === 'DA_DUYET') {
             const reqCancelBtn = document.createElement('button');
             reqCancelBtn.type = 'button';
@@ -479,8 +505,55 @@ function closeCancelRequestModal() {
     document.body.classList.remove('modal-open');
 }
 
-function renderHistory(orders) {
-    allMyOrders = orders;
+function updateCancelQuotaDisplay() {
+    if (!cancelQuotaBar || !cancelQuotaCount) return;
+    cancelQuotaCount.textContent = `${dailyCancelUsed} / ${dailyCancelLimit} lượt`;
+    const exhausted = dailyCancelUsed >= dailyCancelLimit;
+    cancelQuotaBar.classList.toggle('is-exhausted', exhausted);
+    if (cancelQuotaNote) {
+        if (exhausted) {
+            cancelQuotaNote.textContent = `— Đã hết lượt tự hủy trong ngày (${dailyCancelUsed}/${dailyCancelLimit}). Liên hệ Phòng KHĐT-KT nếu cần hỗ trợ.`;
+            cancelQuotaNote.hidden = false;
+        } else if (cooldownRemainingSeconds > 0) {
+            cancelQuotaNote.textContent = `— Vừa tự hủy đơn (chờ ${cooldownRemainingSeconds} giây trước khi gửi đơn mới).`;
+            cancelQuotaNote.hidden = false;
+        } else {
+            cancelQuotaNote.textContent = '';
+            cancelQuotaNote.hidden = true;
+        }
+    }
+}
+
+function openSelfCancelModal(order) {
+    activeSelfCancelOrder = order;
+    const items = getOrderItems(order);
+    const summary = items.length > 1
+        ? `${order.code} (${items.length} khung phòng/ca)`
+        : `${order.code} · Phòng ${items[0].roomCode} · ${displayDate(items[0].date)} · ${items[0].slotName}`;
+    selfCancelSubtitle.textContent = `Bạn có chắc chắn muốn hủy yêu cầu đang chờ duyệt ${summary}? (Lượt tự hủy hôm nay: ${dailyCancelUsed}/${dailyCancelLimit}).`;
+    selfCancelReason.value = '';
+    selfCancelError.textContent = '';
+    selfCancelModal.hidden = false;
+    document.body.classList.add('modal-open');
+    selfCancelReason.focus();
+}
+
+function closeSelfCancelModal() {
+    activeSelfCancelOrder = null;
+    selfCancelModal.hidden = true;
+    document.body.classList.remove('modal-open');
+}
+
+function renderHistory(payload) {
+    if (Array.isArray(payload)) {
+        allMyOrders = payload;
+    } else {
+        allMyOrders = payload?.orders ?? [];
+        if (typeof payload?.daily_cancel_used === 'number') dailyCancelUsed = payload.daily_cancel_used;
+        if (typeof payload?.daily_cancel_limit === 'number') dailyCancelLimit = payload.daily_cancel_limit;
+        if (typeof payload?.cooldown_remaining_seconds === 'number') cooldownRemainingSeconds = payload.cooldown_remaining_seconds;
+    }
+    updateCancelQuotaDisplay();
     updateOrderFilterCounts();
     renderFilteredHistory();
 }
@@ -618,8 +691,48 @@ document.addEventListener('keydown', event => {
     if (event.key === 'Escape') {
         if (!successModal.hidden) closeSuccessModal();
         if (cancelReqModal && !cancelReqModal.hidden) closeCancelRequestModal();
+        if (selfCancelModal && !selfCancelModal.hidden) closeSelfCancelModal();
     }
 });
+
+if (selfCancelClose) {
+    selfCancelClose.addEventListener('click', closeSelfCancelModal);
+}
+if (selfCancelModal) {
+    selfCancelModal.addEventListener('click', event => {
+        if (event.target === selfCancelModal) closeSelfCancelModal();
+    });
+}
+if (selfCancelForm) {
+    selfCancelForm.addEventListener('submit', async event => {
+        event.preventDefault();
+        if (!activeSelfCancelOrder || selfCancelSubmit.disabled) return;
+        selfCancelSubmit.disabled = true;
+        selfCancelError.textContent = '';
+        const targetCode = activeSelfCancelOrder.code;
+        const reason = selfCancelReason.value.trim();
+        try {
+            const result = await api(`/api/bookings/${encodeURIComponent(targetCode)}/cancel`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ reason })
+            });
+            if (typeof result?.daily_cancel_used === 'number') dailyCancelUsed = result.daily_cancel_used;
+            if (typeof result?.daily_cancel_limit === 'number') dailyCancelLimit = result.daily_cancel_limit;
+            if (typeof result?.cooldown_remaining_seconds === 'number') cooldownRemainingSeconds = result.cooldown_remaining_seconds;
+            closeSelfCancelModal();
+            await refresh();
+            historyStatus.textContent = `Đã tự hủy đơn ${targetCode}. Lượt tự hủy trong ngày: ${dailyCancelUsed}/${dailyCancelLimit}.`;
+            if (activeDetailCode === targetCode) {
+                await openOrderDetail(targetCode);
+            }
+        } catch (error) {
+            selfCancelError.textContent = error.message;
+        } finally {
+            selfCancelSubmit.disabled = false;
+        }
+    });
+}
 
 if (cancelReqClose) {
     cancelReqClose.addEventListener('click', closeCancelRequestModal);

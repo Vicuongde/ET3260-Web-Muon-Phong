@@ -72,6 +72,10 @@
             </div>
 
             <section id="my-requests" class="booking-section orders-main-section">
+                <div id="cancel-quota-bar" class="cancel-quota-bar" role="status">
+                    Lượt tự hủy đơn chờ hôm nay: <strong id="cancel-quota-count">0 / 3 lượt</strong>
+                    <span id="cancel-quota-note" class="cancel-quota-note" hidden></span>
+                </div>
                 <div class="orders-toolbar">
                     <div class="review-filter-bar" id="orders-status-filters" role="group" aria-label="Lọc đơn theo trạng thái">
                         <button type="button" class="review-filter-btn is-active" data-status="">Tất cả <span class="filter-count" id="orders-count-all">0</span></button>
@@ -211,6 +215,25 @@
                 <div class="modal-actions">
                     <button type="submit" id="cancel-request-submit" class="cancel-request-btn">Gửi yêu cầu hủy</button>
                     <button type="button" id="cancel-request-close" class="modal-secondary-btn">Đóng</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- MODAL TỰ HỦY ĐƠN CHỜ DUYỆT (CẤP 1) -->
+    <div id="self-cancel-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="self-cancel-title">
+        <div class="modal-card">
+            <h2 id="self-cancel-title" class="modal-title">Xác nhận hủy yêu cầu đang chờ duyệt</h2>
+            <p id="self-cancel-subtitle" class="modal-subtitle"></p>
+            <form id="self-cancel-form" class="quick-booking-form" method="post">
+                <div class="search-field booking-full-width booking-purpose">
+                    <label for="self-cancel-reason">Lý do / ghi chú hủy (tùy chọn)</label>
+                    <textarea id="self-cancel-reason" name="reason" rows="2" maxlength="500" placeholder="Ví dụ: Chọn nhầm phòng hoặc đổi sang ca khác..."></textarea>
+                </div>
+                <p id="self-cancel-error" class="booking-message qb-error-text" role="status"></p>
+                <div class="modal-actions">
+                    <button type="submit" id="self-cancel-submit" class="self-cancel-confirm-btn">Xác nhận hủy yêu cầu</button>
+                    <button type="button" id="self-cancel-close" class="modal-secondary-btn">Đóng</button>
                 </div>
             </form>
         </div>

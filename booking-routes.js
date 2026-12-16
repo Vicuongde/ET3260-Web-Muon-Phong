@@ -169,8 +169,11 @@ function registerBookingRoutes(app, isValidDate) {
     });
 
     app.get('/api/session', requireUser, (req, res) => {
-        const user = bookings.getUserByUsername(req.userId);
-        return res.json(user ?? { username: req.userId, role: req.userRole });
+        const user = bookings.getUserByUsername(req.userId) ?? { username: req.userId, role: req.userRole };
+        return res.json({
+            ...user,
+            ...bookings.getCancelPolicyStatus(req.userId)
+        });
     });
 
     app.delete('/api/session', (req, res) => {
@@ -250,7 +253,10 @@ function registerBookingRoutes(app, isValidDate) {
     });
 
     app.get('/api/booking-options', requireUser, (req, res) => res.json(bookings.getOptions(req.userId)));
-    app.get('/api/bookings', requireUser, (req, res) => res.json(bookings.ordersForUser.all(req.userId)));
+    app.get('/api/bookings', requireUser, (req, res) => res.json({
+        orders: bookings.ordersForUser.all(req.userId),
+        ...bookings.getCancelPolicyStatus(req.userId)
+    }));
     app.get('/api/bookings/:code', requireUser, (req, res) => {
         const order = bookings.orderForUser.get(req.userId, req.params.code);
         return order ? res.json(order) : res.status(404).json({ error: 'Không tìm thấy đơn.' });
@@ -262,13 +268,29 @@ function registerBookingRoutes(app, isValidDate) {
         const { error, data } = validateOrder(req.body, isValidDate);
         if (error) return res.status(400).json({ error });
         const result = bookings.createOrder(req.userId, data);
-        if (result.error) return res.status(409).json({ error: result.error });
+        if (result.error) {
+            const payload = { error: result.error };
+            if (result.cooldown_remaining_seconds) {
+                payload.cooldown_remaining_seconds = result.cooldown_remaining_seconds;
+            }
+            return res.status(result.status || 409).json(payload);
+        }
         return res.status(201).json(result);
     });
     app.patch('/api/bookings/:code/cancel', requireUser, (req, res) => {
-        const result = bookings.cancelOrder(req.userId, req.params.code);
+        const rawReason = req.body?.reason;
+        if (rawReason !== undefined && (typeof rawReason !== 'string' || rawReason.length > 500)) {
+            return res.status(400).json({ error: 'Lý do hủy tối đa 500 ký tự.' });
+        }
+        const result = bookings.cancelOrder(req.userId, req.params.code, rawReason ?? '');
         if (result.error) return res.status(result.status).json({ error: result.error });
-        return res.json(result.order);
+        return res.json({
+            ...result.order,
+            order: result.order,
+            daily_cancel_used: result.daily_cancel_used,
+            daily_cancel_limit: result.daily_cancel_limit,
+            cooldown_remaining_seconds: result.cooldown_remaining_seconds
+        });
     });
     app.patch('/api/bookings/:code/request-cancel', requireUser, (req, res) => {
         const { reason } = req.body ?? {};

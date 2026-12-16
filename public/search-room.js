@@ -77,6 +77,8 @@ let currentMatchedRooms = [];
 let currentSearchDate = '';
 let currentSlotFilter = '';
 let renderedRoomCount = 0;
+let cooldownTimerId = null;
+let cooldownRemaining = 0;
 
 const formatDateVN = iso => iso ? iso.split('-').reverse().join('/') : '';
 const getTodayVN = () => vnTodayFormatter.format(new Date());
@@ -465,7 +467,42 @@ async function loadQuickCaptcha() {
     }
 }
 
+function stopCooldownCountdown() {
+    if (cooldownTimerId) {
+        clearInterval(cooldownTimerId);
+        cooldownTimerId = null;
+    }
+    cooldownRemaining = 0;
+}
+
+function startCooldownCountdown(seconds) {
+    stopCooldownCountdown();
+    const initial = Math.max(0, Math.ceil(Number(seconds) || 0));
+    if (initial <= 0) {
+        qbSubmit.disabled = false;
+        return;
+    }
+    cooldownRemaining = initial;
+    const renderTick = () => {
+        if (cooldownRemaining <= 0) {
+            stopCooldownCountdown();
+            qbError.textContent = '';
+            qbSubmit.disabled = false;
+            return;
+        }
+        qbSubmit.disabled = true;
+        qbError.textContent = `Bạn vừa tự hủy một đơn đăng ký. Vui lòng đợi ${cooldownRemaining} giây nữa trước khi gửi yêu cầu đăng ký mới để tránh spam.`;
+    };
+    renderTick();
+    cooldownTimerId = setInterval(() => {
+        cooldownRemaining -= 1;
+        renderTick();
+    }, 1000);
+}
+
 function closeQuickModal() {
+    stopCooldownCountdown();
+    qbSubmit.disabled = false;
     qbModal.hidden = true;
     document.body.classList.remove('modal-open');
 }
@@ -570,6 +607,19 @@ async function openBookingModal(items) {
     qbModal.hidden = false;
     document.body.classList.add('modal-open');
     await loadQuickCaptcha();
+
+    // Kiểm tra trạng thái cooldown 60 giây mới nhất từ server
+    try {
+        const sRes = await fetch('/api/session', { cache: 'no-store' });
+        if (sRes.ok) {
+            currentUser = await sRes.json();
+            if (currentUser?.cooldown_remaining_seconds > 0) {
+                startCooldownCountdown(currentUser.cooldown_remaining_seconds);
+            }
+        }
+    } catch {
+        // Bỏ qua nếu không kiểm tra được, backend vẫn chặn khi submit
+    }
     qbPurpose.focus();
 }
 
@@ -620,7 +670,11 @@ qbForm.addEventListener('submit', async event => {
             return;
         }
         if (!response.ok) {
-            qbError.textContent = data.error || 'Không thể gửi yêu cầu đăng ký.';
+            if (response.status === 429 && data.cooldown_remaining_seconds > 0) {
+                startCooldownCountdown(data.cooldown_remaining_seconds);
+            } else {
+                qbError.textContent = data.error || 'Không thể gửi yêu cầu đăng ký.';
+            }
             await loadQuickCaptcha();
             return;
         }
@@ -639,7 +693,9 @@ qbForm.addEventListener('submit', async event => {
         qbError.textContent = 'Không kết nối được máy chủ. Vui lòng thử lại.';
         await loadQuickCaptcha();
     } finally {
-        qbSubmit.disabled = false;
+        if (cooldownRemaining <= 0) {
+            qbSubmit.disabled = false;
+        }
     }
 });
 
