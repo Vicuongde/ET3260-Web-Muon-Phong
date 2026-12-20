@@ -63,21 +63,17 @@
         <a id="review-login" href="/login.html" hidden>Đăng nhập bằng tài khoản cán bộ</a>
 
         <div id="review-dashboard" hidden>
-            <div class="booking-account">
-                <span id="review-user"></span>
-                <a href="/schedule-import.html">Nhập lịch phòng</a>
-                <a href="/booking-records.html">Tra cứu hồ sơ</a>
-                <button type="button" id="review-logout">Đăng xuất</button>
-            </div>
             <p id="review-feedback" class="booking-message" role="status"></p>
 
             <section class="booking-section">
                 <h2>Đơn chờ duyệt</h2>
                 <div class="review-filter-bar" id="review-filters" role="group" aria-label="Lọc nhanh đơn chờ duyệt">
                     <button type="button" class="review-filter-btn is-active" data-filter="all">Tất cả cần xử lý <span class="filter-count" id="count-all">0</span></button>
+                    <button type="button" class="review-filter-btn" data-filter="high">Ưu tiên cao <span class="filter-count" id="count-high">0</span></button>
+                    <button type="button" class="review-filter-btn" data-filter="multi_room">Nhiều phòng <span class="filter-count" id="count-multi-room">0</span></button>
+                    <button type="button" class="review-filter-btn" data-filter="rush">Đặt gấp <span class="filter-count" id="count-rush">0</span></button>
                     <button type="button" class="review-filter-btn" data-filter="cancel_requests">Yêu cầu hủy duyệt <span class="filter-count" id="count-cancel-requests">0</span></button>
                     <button type="button" class="review-filter-btn" data-filter="conflicts">Chỉ đơn trùng khung giờ <span class="filter-count" id="count-conflicts">0</span></button>
-                    <button type="button" class="review-filter-btn" data-filter="high">Ưu tiên cao <span class="filter-count" id="count-high">0</span></button>
                 </div>
                 <p id="review-empty" hidden>Không có đơn chờ duyệt phù hợp.</p>
                 <div class="room-table" id="review-table" hidden>

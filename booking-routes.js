@@ -112,10 +112,16 @@ function validateOrder(body, isValidDate) {
 
     const rawItems = Array.isArray(body?.items)
         ? body.items
-        : [{ roomCode: body?.roomCode, date: body?.date, slotCode: body?.slotCode }];
+        : [{
+            roomCode: body?.roomCode,
+            date: body?.date,
+            slotCode: body?.slotCode,
+            periodCode: body?.periodCode,
+            periodCodes: body?.periodCodes
+        }];
 
-    if (!rawItems.length || rawItems.length > 20) {
-        return { error: 'Vui lòng chọn từ 1 đến 20 khung phòng, ngày và ca hợp lệ.' };
+    if (!rawItems.length || rawItems.length > 120) {
+        return { error: 'Vui lòng chọn từ 1 đến 120 khung phòng, ngày và tiết hợp lệ.' };
     }
 
     const items = [];
@@ -129,13 +135,42 @@ function validateOrder(body, isValidDate) {
         if (!isValidDate(date)) {
             return { error: 'Ngày sử dụng không hợp lệ.' };
         }
-        items.push({ roomCode, date, slotCode });
+        const entry = { roomCode, date, slotCode };
+        if (Array.isArray(raw?.periodCodes)) {
+            if (!raw.periodCodes.length || raw.periodCodes.length > 15) {
+                return { error: 'Danh sách tiết học không hợp lệ.' };
+            }
+            const cleaned = [];
+            for (const pc of raw.periodCodes) {
+                if (typeof pc !== 'string' || !pc.trim() || pc.trim().length > 10) {
+                    return { error: 'Mã tiết học không hợp lệ.' };
+                }
+                cleaned.push(pc.trim().toUpperCase());
+            }
+            entry.periodCodes = cleaned;
+        } else if (raw?.periodCode !== undefined && raw?.periodCode !== null && raw?.periodCode !== '') {
+            if (typeof raw.periodCode !== 'string' || !raw.periodCode.trim() || raw.periodCode.trim().length > 10) {
+                return { error: 'Mã tiết học không hợp lệ.' };
+            }
+            entry.periodCode = raw.periodCode.trim().toUpperCase();
+        }
+        items.push(entry);
     }
 
     data.items = items;
     data.roomCode = items[0].roomCode;
     data.date = items[0].date;
     data.slotCode = items[0].slotCode;
+    if (items[0].periodCode) data.periodCode = items[0].periodCode;
+    if (items[0].periodCodes) data.periodCodes = items[0].periodCodes;
+    if (body?.bookingMode !== undefined && body?.bookingMode !== null && body?.bookingMode !== '') {
+        const mode = typeof body.bookingMode === 'string' ? body.bookingMode.trim().toUpperCase() : '';
+        if (mode !== 'MOT_PHONG' && mode !== 'NHIEU_PHONG') {
+            return { error: 'Chế độ đăng ký phòng không hợp lệ.' };
+        }
+        data.bookingMode = mode;
+    }
+    data.allowOutOfRange = Boolean(body?.allowOutOfRange);
     return { data };
 }
 
@@ -151,6 +186,21 @@ function registerBookingRoutes(app, isValidDate) {
     });
 
     app.get('/api/captcha', (_req, res) => res.json(createCaptcha()));
+    app.get('/api/booking-policy', (_req, res) => {
+        const today = bookings.dateFromToday(0);
+        const lastPeriodStartedToday = bookings.periodHasStarted(today, '19:30');
+        const { hotlinePhone, hotlineEmail } = bookings.getHotlineContact();
+        return res.json({
+            today,
+            singleNearDefaultDate: lastPeriodStartedToday ? bookings.dateFromToday(1) : today,
+            singleNearMaxDate: bookings.dateFromToday(6),
+            multiPlannedMinDate: bookings.dateFromToday(7),
+            maxScheduleDate: bookings.dateFromToday(28),
+            lastPeriodStartedToday,
+            hotlinePhone,
+            hotlineEmail
+        });
+    });
 
     app.post('/api/session', authLimiter, (req, res) => {
         const { username, password } = req.body ?? {};

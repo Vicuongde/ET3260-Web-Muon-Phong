@@ -3,6 +3,8 @@ const dashboard = document.getElementById('review-dashboard');
 const loginLink = document.getElementById('review-login');
 const filterBar = document.getElementById('review-filters');
 const countAllEl = document.getElementById('count-all');
+const countMultiRoomEl = document.getElementById('count-multi-room');
+const countRushEl = document.getElementById('count-rush');
 const countCancelRequestsEl = document.getElementById('count-cancel-requests');
 const countConflictsEl = document.getElementById('count-conflicts');
 const countHighEl = document.getElementById('count-high');
@@ -75,10 +77,22 @@ async function api(path, options) {
 }
 
 const formatDate = value => value.split('-').reverse().join('/');
-const formatSlot = order => `${order.slotName} (${order.startTime}–${order.endTime})`;
-const getOrderItems = order => Array.isArray(order.items) && order.items.length
-    ? order.items
-    : [{ roomCode: order.roomCode, date: order.date, slotCode: order.slotCode, slotName: order.slotName, startTime: order.startTime, endTime: order.endTime }];
+const formatSlot = order => order.periodLabel
+    ? `${order.slotName} • ${order.periodLabel}`
+    : `${order.slotName} (${order.startTime}–${order.endTime})`;
+const getOrderItems = order => {
+    if (Array.isArray(order.groupedItems) && order.groupedItems.length) return order.groupedItems;
+    if (Array.isArray(order.items) && order.items.length) return order.items;
+    return [{
+        roomCode: order.roomCode,
+        date: order.date,
+        slotCode: order.slotCode,
+        slotName: order.slotName,
+        startTime: order.startTime,
+        endTime: order.endTime,
+        periodLabel: order.periodLabel || ''
+    }];
+};
 
 function formatSubmittedAt(iso) {
     if (!iso) return '—';
@@ -107,29 +121,28 @@ function formatFifoDelta(deltaMs) {
     return `Sau đơn #1: +${days} ngày ${remHours} giờ`;
 }
 
-function classifyPriority(purpose) {
-    const normalized = String(purpose || '').toLowerCase().normalize('NFC');
-    if (HIGH_PRIORITY_SINGLE_WORD.test(normalized) || HIGH_PRIORITY_PHRASES.some(kw => normalized.includes(kw))) {
-        return {
-            level: 'high',
-            label: 'ƯU TIÊN CAO • Đào tạo / Thi cử',
-            shortLabel: 'Ưu tiên cao',
-            className: 'priority-badge priority-high'
-        };
-    }
-    if (MEDIUM_PRIORITY_PHRASES.some(kw => normalized.includes(kw))) {
-        return {
-            level: 'medium',
-            label: 'ƯU TIÊN TRUNG BÌNH • Hội thảo / Sự kiện khoa',
-            shortLabel: 'Ưu tiên trung bình',
-            className: 'priority-badge priority-medium'
-        };
-    }
+function priorityBadgeClassForTier(tier) {
+    if (tier === 5) return 'priority-badge priority-tier-5';
+    if (tier === 4) return 'priority-badge priority-tier-4';
+    if (tier === 3) return 'priority-badge priority-tier-3';
+    if (tier === 2) return 'priority-badge priority-tier-2';
+    return 'priority-badge priority-tier-1';
+}
+
+function classifyPriority(order) {
+    const tier = Number(order?.priorityTier) || 3;
     return {
-        level: 'standard',
-        label: 'TIÊU CHUẨN • Sinh hoạt CLB / Khác',
-        shortLabel: 'Tiêu chuẩn',
-        className: 'priority-badge priority-standard'
+        tier,
+        key: order?.priorityKey || 'SINGLE_NEAR_STANDARD',
+        isHighPriority: Boolean(order?.isHighPriority ?? tier === 5),
+        isMultiRoom: Boolean(order?.isMultiRoom ?? order?.registrationType === 'NHIEU_PHONG'),
+        isRushMultiRoom: Boolean(order?.isRushMultiRoom ?? tier === 1),
+        isFarSingleRoom: Boolean(order?.isFarSingleRoom ?? tier === 2),
+        label: order?.priorityLabel || 'Ưu tiên thường',
+        shortLabel: order?.priorityShortLabel || order?.priorityLabel || 'Ưu tiên thường',
+        reason: order?.priorityReason || '',
+        warning: order?.priorityWarning || null,
+        className: priorityBadgeClassForTier(tier)
     };
 }
 
@@ -137,6 +150,12 @@ function compareByFifo(a, b) {
     const timeDiff = Date.parse(a.submittedAt) - Date.parse(b.submittedAt);
     if (timeDiff !== 0) return timeDiff;
     return String(a.code).localeCompare(String(b.code), 'en', { numeric: true });
+}
+
+function comparePriorityThenFifo(a, b) {
+    const tierDiff = (b.priority?.tier ?? b.priorityTier ?? 0) - (a.priority?.tier ?? a.priorityTier ?? 0);
+    if (tierDiff !== 0) return tierDiff;
+    return compareByFifo(a, b);
 }
 
 function buildFifoBadge(fifoRank, groupSize, deltaMs) {
@@ -174,7 +193,7 @@ function enrichQueueWithFifo(orders) {
             fifoRank: 0,
             groupSize: 1,
             fifoDeltaMs: 0,
-            priority: classifyPriority(order.purpose)
+            priority: classifyPriority(order)
         }));
 
     const pendingOrders = orders.filter(order => order.status === 'CHO_DUYET');
@@ -182,23 +201,22 @@ function enrichQueueWithFifo(orders) {
     for (const order of pendingOrders) {
         const key = `${order.roomCode}|${order.date}|${order.slotCode}`;
         if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push(order);
+        groups.get(key).push({ ...order, priority: classifyPriority(order) });
     }
 
     const sortedGroups = [...groups.values()].map(group => {
-        group.sort(compareByFifo);
-        const firstTime = Date.parse(group[0].submittedAt);
+        group.sort(comparePriorityThenFifo);
+        const firstTime = Math.min(...group.map(o => Date.parse(o.submittedAt)));
         return group.map((order, idx) => ({
             ...order,
             fifoRank: idx + 1,
             groupSize: group.length,
-            fifoDeltaMs: idx === 0 ? 0 : Math.max(0, Date.parse(order.submittedAt) - firstTime),
-            priority: classifyPriority(order.purpose)
+            fifoDeltaMs: Math.max(0, Date.parse(order.submittedAt) - firstTime)
         }));
     });
 
-    // Sắp xếp nhóm theo thời điểm gửi sớm nhất của đơn #1 trong nhóm để các đơn cùng khung đứng liền kề nhau
-    sortedGroups.sort((g1, g2) => compareByFifo(g1[0], g2[0]));
+    // Sắp xếp nhóm theo bậc ưu tiên cao nhất (NHIEU_PHONG lên đầu), sau đó theo FIFO
+    sortedGroups.sort((g1, g2) => comparePriorityThenFifo(g1[0], g2[0]));
     return [...cancelRequests, ...sortedGroups.flat()];
 }
 
@@ -210,11 +228,17 @@ function statusBadgeClass(displayStatus) {
 
 function updateFilterCounts() {
     countAllEl.textContent = String(allEnrichedQueue.length);
+    if (countMultiRoomEl) {
+        countMultiRoomEl.textContent = String(allEnrichedQueue.filter(o => o.status === 'CHO_DUYET' && o.priority.isMultiRoom).length);
+    }
+    if (countRushEl) {
+        countRushEl.textContent = String(allEnrichedQueue.filter(o => o.status === 'CHO_DUYET' && o.priority.isRushMultiRoom).length);
+    }
     if (countCancelRequestsEl) {
         countCancelRequestsEl.textContent = String(allEnrichedQueue.filter(o => o.status === 'YEU_CAU_HUY').length);
     }
     countConflictsEl.textContent = String(allEnrichedQueue.filter(o => o.status === 'CHO_DUYET' && o.groupSize > 1).length);
-    countHighEl.textContent = String(allEnrichedQueue.filter(o => o.status === 'CHO_DUYET' && o.priority.level === 'high').length);
+    countHighEl.textContent = String(allEnrichedQueue.filter(o => o.status === 'CHO_DUYET' && o.priority.isHighPriority).length);
 }
 
 function renderQueue(orders) {
@@ -225,9 +249,11 @@ function renderQueue(orders) {
 
 function renderFilteredQueue() {
     const visible = allEnrichedQueue.filter(order => {
+        if (activeFilter === 'multi_room') return order.status === 'CHO_DUYET' && order.priority.isMultiRoom;
+        if (activeFilter === 'rush') return order.status === 'CHO_DUYET' && order.priority.isRushMultiRoom;
         if (activeFilter === 'cancel_requests') return order.status === 'YEU_CAU_HUY';
         if (activeFilter === 'conflicts') return order.status === 'CHO_DUYET' && order.groupSize > 1;
-        if (activeFilter === 'high') return order.status === 'CHO_DUYET' && order.priority.level === 'high';
+        if (activeFilter === 'high') return order.status === 'CHO_DUYET' && order.priority.isHighPriority;
         return true;
     });
 
@@ -322,6 +348,12 @@ function renderFilteredQueue() {
             prioBadge.className = order.priority.className;
             prioBadge.textContent = order.priority.label;
             prioCell.append(prioBadge);
+            if (order.priority.isMultiRoom && order.priority.reason) {
+                const prioNote = document.createElement('div');
+                prioNote.className = 'review-priority-reason';
+                prioNote.textContent = order.priority.reason;
+                prioCell.append(prioNote);
+            }
         }
 
         // Cột 6: Thao tác
@@ -403,15 +435,16 @@ function renderDetails({ order, conflicts, frameCheck }) {
         ? `${frameCheck.displayStatus} — Không thể duyệt: ${frameCheck.blockReason}`
         : `${frameCheck.displayStatus} (Có thể duyệt)`;
 
-    // Xếp hàng đợi FIFO cho toàn bộ nhóm gồm đơn đang mở + các đơn chờ trùng khung
-    const groupOrders = [order, ...conflicts].sort(compareByFifo);
-    const firstTime = Date.parse(groupOrders[0].submittedAt);
+    // Xếp hàng đợi Ưu tiên -> FIFO cho toàn bộ nhóm gồm đơn đang mở + các đơn chờ trùng khung
+    const groupOrders = [order, ...conflicts]
+        .map(item => ({ ...item, priority: classifyPriority(item) }))
+        .sort(comparePriorityThenFifo);
+    const firstTime = Math.min(...groupOrders.map(o => Date.parse(o.submittedAt)));
     const rankedGroup = groupOrders.map((item, idx) => ({
         ...item,
         fifoRank: idx + 1,
         groupSize: groupOrders.length,
-        fifoDeltaMs: idx === 0 ? 0 : Math.max(0, Date.parse(item.submittedAt) - firstTime),
-        priority: classifyPriority(item.purpose)
+        fifoDeltaMs: Math.max(0, Date.parse(item.submittedAt) - firstTime)
     }));
 
     const currentRanked = rankedGroup.find(item => item.code === order.code) ?? rankedGroup[0];
@@ -420,12 +453,20 @@ function renderDetails({ order, conflicts, frameCheck }) {
 
     const detailRows = [
         ['Mã đơn', order.code],
-        ['Vị trí hàng đợi FIFO', buildFifoBadge(currentRanked.fifoRank, currentRanked.groupSize, currentRanked.fifoDeltaMs)],
+        ['Thứ tự xét duyệt', buildFifoBadge(currentRanked.fifoRank, currentRanked.groupSize, currentRanked.fifoDeltaMs)],
         ['Gợi ý mức ưu tiên', (() => {
+            const wrap = document.createElement('div');
             const b = document.createElement('span');
             b.className = currentRanked.priority.className;
             b.textContent = currentRanked.priority.label;
-            return b;
+            wrap.append(b);
+            if (currentRanked.priority.reason) {
+                const note = document.createElement('div');
+                note.className = 'review-priority-reason';
+                note.textContent = currentRanked.priority.reason;
+                wrap.append(note);
+            }
+            return wrap;
         })()],
         ['Thời điểm gửi', formatSubmittedAt(order.submittedAt)],
         ['Người đăng ký', `${order.fullName} (${order.username})`],
@@ -480,7 +521,15 @@ function renderDetails({ order, conflicts, frameCheck }) {
 
             const purposeCell = row.insertCell();
             purposeCell.className = 'comparison-purpose-cell';
-            purposeCell.textContent = item.purpose;
+            const purposeText = document.createElement('div');
+            purposeText.textContent = item.purpose;
+            purposeCell.append(purposeText);
+            if (!isCurrent && item.overlapSummary) {
+                const overlapNote = document.createElement('div');
+                overlapNote.className = 'review-overlap-note';
+                overlapNote.textContent = `Trùng: ${item.overlapSummary}`;
+                purposeCell.append(overlapNote);
+            }
 
             const viewCell = row.insertCell();
             if (isCurrent) {
@@ -636,19 +685,9 @@ form.addEventListener('submit', async event => {
     }
 });
 
-document.getElementById('review-logout').addEventListener('click', async () => {
-    try {
-        await api('/api/session', { method: 'DELETE' });
-        try { sessionStorage.removeItem('et3260_nav_session'); } catch {}
-        location.assign('/login.html');
-    } catch {
-        feedback.textContent = 'Không đăng xuất được. Vui lòng thử lại.';
-    }
-});
-
 async function initialize() {
     try {
-        const { username, role } = await api('/api/session');
+        const { role } = await api('/api/session');
         if (role !== 'staff') {
             showLogin('Chỉ cán bộ được xét duyệt đơn.');
             return;
@@ -656,7 +695,6 @@ async function initialize() {
         const queue = await api('/api/reviews');
         renderQueue(queue);
         access.textContent = '';
-        document.getElementById('review-user').textContent = `Cán bộ ${username}`;
         dashboard.hidden = false;
     } catch (error) {
         if (loginLink.hidden) access.textContent = error.message;

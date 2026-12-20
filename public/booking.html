@@ -66,11 +66,6 @@
         <a id="booking-login" href="/login.html" hidden>Đăng nhập bằng tài khoản demo</a>
 
         <div id="booking-dashboard" hidden>
-            <div class="booking-account">
-                <span id="booking-user"></span>
-                <button type="button" id="booking-logout">Đăng xuất</button>
-            </div>
-
             <section id="my-requests" class="booking-section orders-main-section">
                 <div id="cancel-quota-bar" class="cancel-quota-bar" role="status">
                     Lượt tự hủy đơn chờ hôm nay: <strong id="cancel-quota-count">0 / 3 lượt</strong>
@@ -206,7 +201,7 @@
         <div class="modal-card">
             <h2 id="cancel-req-title" class="modal-title">Yêu cầu hủy phòng đã duyệt</h2>
             <p id="cancel-req-subtitle" class="modal-subtitle"></p>
-            <form id="cancel-request-form" class="quick-booking-form" method="post">
+            <form id="cancel-request-form" class="quick-booking-form" method="post" novalidate>
                 <div class="search-field booking-full-width booking-purpose">
                     <label for="cancel-request-reason">Lý do xin hủy phòng (bắt buộc) *</label>
                     <textarea id="cancel-request-reason" name="reason" rows="3" maxlength="500" placeholder="Ví dụ: Lớp học phần đổi lịch sang tuần sau / Sự kiện đã chuyển địa điểm..." required></textarea>

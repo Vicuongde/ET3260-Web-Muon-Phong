@@ -53,6 +53,7 @@ function getScheduleStatus(roomDay, start, end) {
 }
 
 app.get('/api/room-slots', (_req, res) => res.json(bookings.slots.all()));
+app.get('/api/room-periods', (_req, res) => res.json(bookings.periods.all()));
 
 app.get('/api/rooms', async (req, res) => {
     const { date = '', slotCode = '', includeSlots = '' } = req.query;
@@ -110,64 +111,57 @@ app.get('/api/rooms', async (req, res) => {
         const frames = bookings.scheduleFrames.all(date);
         const hasSqlFramesForDate = frames.length > 0;
         const allSlots = bookings.slots.all();
+        const periodOrdersMap = bookings.getDailyPeriodOrders(date);
         const framesByRoomSlot = new Map();
         const frameStatusByRoom = new Map();
+        const nowMs = Date.now();
         for (const frame of frames) {
             framesByRoomSlot.set(`${frame.roomCode}|${frame.slotCode}`, frame);
-            const reserved = frame.reserved || frame.status === 'CO_LICH_CO_DINH';
+            const slotObj = allSlots.find(s => s.code === frame.slotCode);
             const overlaps = start && end ? (start < frame.endTime && frame.startTime < end) : true;
             if (slotCode ? frame.slotCode === slotCode : overlaps) {
-                const label = reserved
-                    ? 'Đã có lịch'
-                    : (frame.status === 'TRONG' && frame.pending ? 'Có yêu cầu chờ duyệt' : frameLabels[frame.status]);
+                let label;
+                if (slotObj) {
+                    const summary = bookings.computeSlotPeriodSummary(true, date, slotObj, frame, periodOrdersMap, nowMs);
+                    label = summary.status;
+                } else {
+                    const reserved = frame.reserved || frame.status === 'CO_LICH_CO_DINH';
+                    label = reserved
+                        ? 'Đã có lịch'
+                        : (frame.status === 'TRONG' && frame.pending ? 'Có yêu cầu chờ duyệt' : frameLabels[frame.status]);
+                }
                 const current = frameStatusByRoom.get(frame.roomCode);
-                if (!current || (frameStatusPriority[label] ?? 0) > (frameStatusPriority[current] ?? 0)) {
+                if (!current || (frameStatusPriority[label] ?? 2) > (frameStatusPriority[current] ?? 0)) {
                     frameStatusByRoom.set(frame.roomCode, label);
                 }
             }
         }
 
         if (wantsDailySlots) {
-            const nowMs = Date.now();
             return res.json(rooms.map(room => {
                 const slotDetails = allSlots.map(slot => {
                     const frame = framesByRoomSlot.get(`${room.code}|${slot.code}`);
-                    const expired = Date.parse(`${date}T${slot.startTime}:00+07:00`) <= nowMs;
                     if (!frame) {
                         const fallback = hasSqlFramesForDate
                             ? 'Chưa mở lịch'
                             : getScheduleStatus(roomDaysByCode.get(room.code), slot.startTime, slot.endTime);
+                        const emptySummary = bookings.computeSlotPeriodSummary(room.active, date, slot, null, periodOrdersMap, nowMs);
                         return {
                             slotCode: slot.code,
                             slotName: slot.name,
                             startTime: slot.startTime,
                             endTime: slot.endTime,
-                            status: fallback === 'Chưa đủ dữ liệu' ? 'Chưa mở lịch' : fallback,
-                            note: null,
-                            reserved: false,
-                            pending: false,
-                            expired,
-                            canBook: false
+                            ...emptySummary,
+                            status: fallback === 'Chưa đủ dữ liệu' ? 'Chưa mở lịch' : fallback
                         };
                     }
-                    const reserved = Boolean(frame.reserved || frame.status === 'CO_LICH_CO_DINH');
-                    const pending = Boolean(frame.pending);
-                    const status = reserved
-                        ? 'Đã có lịch'
-                        : (frame.status === 'TRONG' && pending ? 'Có yêu cầu chờ duyệt' : frameLabels[frame.status]);
-                    const note = frame.note
-                        || (frame.reserved ? 'Đã có đơn được duyệt' : (frame.status === 'CO_LICH_CO_DINH' ? 'Lịch cố định' : null));
+                    const summary = bookings.computeSlotPeriodSummary(room.active, date, slot, frame, periodOrdersMap, nowMs);
                     return {
                         slotCode: slot.code,
                         slotName: slot.name,
                         startTime: slot.startTime,
                         endTime: slot.endTime,
-                        status,
-                        note,
-                        reserved,
-                        pending,
-                        expired,
-                        canBook: Boolean(room.active && frame.status === 'TRONG' && !reserved && !expired)
+                        ...summary
                     };
                 });
                 return {

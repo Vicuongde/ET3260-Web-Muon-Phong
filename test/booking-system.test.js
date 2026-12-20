@@ -524,8 +524,8 @@ test('5. Nhập lịch phòng từ Excel hợp lệ và Atomic Rollback khi xung
     });
     assert.equal(appRes.status, 200);
 
-    // Gọi importSchedule gồm 1 dòng mới hợp lệ (2027-01-15) và 1 dòng xung đột đơn DA_DUYET
-    const rollbackDate = '2027-01-15';
+    // Gọi importSchedule gồm 1 dòng mới hợp lệ (ngày xa ngoài khung seed 29 ngày) và 1 dòng xung đột đơn DA_DUYET
+    const rollbackDate = bookings.dateFromToday(40);
     const batchResult = bookings.importSchedule([
         { sheet: 'LichPhong', row: 2, roomCode: 'D9-103', date: rollbackDate, slotCode: 'CA_SANG', status: 'TRONG', note: 'Dòng hợp lệ phải bị rollback' },
         { sheet: 'LichPhong', row: 3, roomCode: d9104Frame.roomCode, date: d9104Frame.date, slotCode: d9104Frame.slotCode, status: 'CO_LICH_CO_DINH', note: 'Xung đột đơn đã duyệt' }
@@ -662,13 +662,23 @@ test('7. Phase 5: Chống spam đơn chờ, đặt nhiều phòng (NHIEU_PHONG) 
     assert.equal(user1.status, 200);
     assert.equal(user2.status, 200);
 
-    // Lấy 3 khung TRONG chưa bị đặt trên tầng 2
+    // Lấy khung TRONG trên tầng 2: frame1 (<= 7 ngày cho 1 phòng), frame2 & frame3 (>= 8 ngày, 2 phòng khác nhau cho NHIEU_PHONG)
     const optRes = await inject({ method: 'GET', url: '/api/booking-options', cookie: user1.cookie, ip });
-    const freeFrames = optRes.json.frames.filter(
-        f => f.roomCode.startsWith('D9-20') && f.status === 'TRONG' && !f.reserved && !f.expired
+    const singleMax = optRes.json.singleRoomMaxDate;
+    const multiMin = optRes.json.multiRoomMinDate;
+    const freeSingle = optRes.json.frames.filter(
+        f => f.roomCode.startsWith('D9-20') && f.status === 'TRONG' && !f.reserved && !f.expired && f.date <= singleMax
     );
-    assert.ok(freeFrames.length >= 3, 'Phải có ít nhất 3 khung trống ở tầng 2');
-    const [frame1, frame2, frame3] = freeFrames;
+    const freeMulti = optRes.json.frames.filter(
+        f => f.roomCode.startsWith('D9-20') && f.status === 'TRONG' && !f.reserved && !f.expired && f.date >= multiMin
+    );
+    assert.ok(freeSingle.length >= 2, 'Phải có ít nhất 2 khung trống tầng 2 trong vòng 1 tuần');
+    assert.ok(freeMulti.length >= 2, 'Phải có ít nhất 2 khung trống tầng 2 sau 1 tuần');
+    const frame1 = freeSingle[0];
+    const frame1Alt = freeSingle[1];
+    const frame2 = freeMulti[0];
+    const frame3 = freeMulti.find(f => f.roomCode !== frame2.roomCode);
+    assert.ok(frame3, 'Phải có khung thứ 3 ở phòng khác với frame2');
 
     // 7.1 Chống spam: user1 gửi đơn thứ nhất (CHO_DUYET)
     const cap1 = await getSolvedCaptcha(ip);
@@ -705,15 +715,16 @@ test('7. Phase 5: Chống spam đơn chờ, đặt nhiều phòng (NHIEU_PHONG) 
             email: 'demo01@gmail.com',
             unit: 'Khoa CNTT',
             purpose: 'Cố tình gửi đơn thứ hai khi đang chờ duyệt',
-            roomCode: frame2.roomCode,
-            date: frame2.date,
-            slotCode: frame2.slotCode,
+            roomCode: frame1Alt.roomCode,
+            date: frame1Alt.date,
+            slotCode: frame1Alt.slotCode,
             ...capSpam
         }
     });
     assert.equal(spamRes.status, 409);
     assert.match(spamRes.json.error, new RegExp(firstCode));
-    assert.match(spamRes.json.error, /tránh spam/);
+    assert.match(spamRes.json.error, /Vui lòng chờ cán bộ xét duyệt \(Đã duyệt hoặc Từ chối\) trước khi đăng ký lượt tiếp theo\./);
+    assert.doesNotMatch(spamRes.json.error, /spam/i);
 
     // 7.2 Đặt nhiều phòng / nhiều ca trong 1 đơn (NHIEU_PHONG) bằng user2
     const capMulti = await getSolvedCaptcha(ip);
@@ -738,7 +749,7 @@ test('7. Phase 5: Chống spam đơn chờ, đặt nhiều phòng (NHIEU_PHONG) 
     assert.equal(multiRes.status, 201);
     const multiCode = multiRes.json.order.code;
     assert.equal(multiRes.json.order.registrationType, 'NHIEU_PHONG');
-    assert.equal(multiRes.json.order.items.length, 2);
+    assert.equal(multiRes.json.order.groupedItems.length, 2);
 
     // Cán bộ duyệt đơn NHIEU_PHONG -> cả 2 khung chuyển sang Đã có lịch
     const approveMulti = await inject({
@@ -929,7 +940,8 @@ test('8. Hủy đơn phân tầng 2 cấp & Chống spam: Không gửi mail tự
     // 8.2 Chốt chặn Cooldown 60 giây: gửi đơn mới ngay lập tức -> bị chặn 429
     const blockedByCooldown = await submitOne(freeFrames[1], 'Gửi lại ngay khi đang cooldown');
     assert.equal(blockedByCooldown.status, 429);
-    assert.match(blockedByCooldown.json.error, /Vui lòng đợi \d+ giây nữa/);
+    assert.match(blockedByCooldown.json.error, /Vui lòng đợi \d+ giây nữa trước khi gửi yêu cầu đăng ký mới\./);
+    assert.doesNotMatch(blockedByCooldown.json.error, /spam/i);
     assert.ok(blockedByCooldown.json.cooldown_remaining_seconds > 0);
 
     // Sau khi hết 60 giây -> được gửi đơn mới bình thường
@@ -964,4 +976,449 @@ test('8. Hủy đơn phân tầng 2 cấp & Chống spam: Không gửi mail tự
         cancel4Blocked.json.error,
         'Bạn đã vượt quá số lần tự hủy đơn trong ngày (tối đa 3 lần). Vui lòng liên hệ Phòng KHĐT-KT nếu cần hỗ trợ.'
     );
+});
+
+test('9. Phase 7: Kiến trúc Ca -> Tiết (15 tiết), overlap từng tiết, Excel rollback, duyệt đồng thời & giải phóng đúng tiết', async () => {
+    const ip = '10.0.9.1';
+
+    // 9.1 Xác nhận 3 ca chuẩn mới và 15 tiết học T01..T15
+    const slotsRes = await inject({ method: 'GET', url: '/api/room-slots', ip });
+    assert.equal(slotsRes.status, 200);
+    assert.deepEqual(
+        slotsRes.json.map(s => [s.code, s.startTime, s.endTime]),
+        [
+            ['CA_SANG', '06:45', '11:50'],
+            ['CA_CHIEU', '12:30', '17:35'],
+            ['CA_TOI', '17:45', '20:15']
+        ]
+    );
+
+    const periodsRes = await inject({ method: 'GET', url: '/api/room-periods', ip });
+    assert.equal(periodsRes.status, 200);
+    assert.equal(periodsRes.json.length, 15);
+    assert.equal(periodsRes.json[0].code, 'T01');
+    assert.equal(periodsRes.json[0].startTime, '06:45');
+    assert.equal(periodsRes.json[14].code, 'T15');
+    assert.equal(periodsRes.json[14].endTime, '20:15');
+
+    // Tạo 3 tài khoản người đăng ký mới để test độc lập + đăng nhập 2 cán bộ
+    const registerAndLogin = async (username, fullName, email) => {
+        const cap = await getSolvedCaptcha(ip);
+        const reg = await inject({
+            method: 'POST',
+            url: '/api/register',
+            ip,
+            body: { username, password: 'Password123', fullName, email, phone: '0912345678', unit: 'Khoa CNTT', ...cap }
+        });
+        assert.equal(reg.status, 201);
+        const lg = await login(username, 'Password123', ip);
+        assert.equal(lg.status, 200);
+        return lg;
+    };
+
+    const [staff1, staff2, u1, u2, u3] = await Promise.all([
+        login('canbo_demo', 'CanBo3260!', ip),
+        login('canbo02', 'CanBo3260!', ip),
+        registerAndLogin('sv_p7_u1', 'Nguyễn Tiết Một', 'p7u1@gmail.com'),
+        registerAndLogin('sv_p7_u2', 'Trần Tiết Hai', 'p7u2@gmail.com'),
+        registerAndLogin('sv_p7_u3', 'Lê Tiết Bốn', 'p7u3@gmail.com')
+    ]);
+
+    // Chọn 1 khung CA_SANG TRONG chưa hết giờ trên tòa C7 (trong vòng 1 tuần cho đơn 1 phòng)
+    const optRes = await inject({ method: 'GET', url: '/api/booking-options', cookie: u1.cookie, ip });
+    const singleMax = optRes.json.singleRoomMaxDate;
+    const multiMin = optRes.json.multiRoomMinDate;
+    const sangFrames = optRes.json.frames.filter(
+        f => f.roomCode.startsWith('C7-') && f.slotCode === 'CA_SANG' && f.status === 'TRONG' && !f.reserved && !f.expired && f.date <= singleMax
+    );
+    assert.ok(sangFrames.length >= 2, 'Phải có ít nhất 2 khung CA_SANG trống ở C7');
+    const targetFrame = sangFrames[0];
+    const cleanFrame = sangFrames.find(f => f.roomCode !== targetFrame.roomCode || f.date !== targetFrame.date);
+    assert.ok(cleanFrame);
+
+    const bookPeriods = async (userSession, fullName, email, frame, periodCodes, purpose) => {
+        const cap = await getSolvedCaptcha(ip);
+        return inject({
+            method: 'POST',
+            url: '/api/bookings',
+            cookie: userSession.cookie,
+            ip,
+            body: {
+                fullName,
+                phone: '0912345678',
+                email,
+                unit: 'Khoa CNTT',
+                purpose,
+                roomCode: frame.roomCode,
+                date: frame.date,
+                slotCode: frame.slotCode,
+                periodCodes,
+                ...cap
+            }
+        });
+    };
+
+    // 9.2 User 1 đặt T01, T02 -> MOT_PHONG; User 2 đặt T02, T03 (trùng T02); User 3 đặt T04, T05 (không trùng)
+    const ord1Res = await bookPeriods(u1, 'Nguyễn Tiết Một', 'p7u1@gmail.com', targetFrame, ['T01', 'T02'], 'Học bù Tiết 1-2');
+    assert.equal(ord1Res.status, 201);
+    const code1 = ord1Res.json.order.code;
+    assert.equal(ord1Res.json.order.registrationType, 'MOT_PHONG');
+    assert.match(ord1Res.json.order.periodLabel, /Tiết 1–2/);
+
+    const ord2Res = await bookPeriods(u2, 'Trần Tiết Hai', 'p7u2@gmail.com', targetFrame, ['T02', 'T03'], 'Ôn thi Tiết 2-3');
+    assert.equal(ord2Res.status, 201);
+    const code2 = ord2Res.json.order.code;
+    assert.ok(ord2Res.json.warning && ord2Res.json.warning.includes('Tiết 2'));
+
+    const ord3Res = await bookPeriods(u3, 'Lê Tiết Bốn', 'p7u3@gmail.com', targetFrame, ['T04', 'T05'], 'Thực hành Tiết 4-5');
+    assert.equal(ord3Res.status, 201);
+    const code3 = ord3Res.json.order.code;
+    assert.equal(ord3Res.json.warning, null);
+
+    // 9.3 Duyệt User 1 -> T01, T02 thành Đã có lịch; User 2 tự động TU_CHOI (nhắc Tiết 2 & code1); User 3 vẫn CHO_DUYET; T06 vẫn Trống
+    const app1 = await inject({
+        method: 'PATCH',
+        url: `/api/reviews/${code1}`,
+        cookie: staff1.cookie,
+        ip,
+        body: { decision: 'approve' }
+    });
+    assert.equal(app1.status, 200);
+    assert.equal(app1.json.rejectedConflicts, 1);
+
+    const rec2 = await inject({ method: 'GET', url: `/api/booking-records/${code2}`, cookie: staff1.cookie, ip });
+    assert.equal(rec2.json.status, 'TU_CHOI');
+    assert.equal(rec2.json.reviewedBy, 'HỆ THỐNG');
+    assert.match(rec2.json.rejectionReason, /Tiết 2/);
+    assert.match(rec2.json.rejectionReason, new RegExp(code1));
+
+    const rec3 = await inject({ method: 'GET', url: `/api/booking-records/${code3}`, cookie: staff1.cookie, ip });
+    assert.equal(rec3.json.status, 'CHO_DUYET');
+
+    const roomsAfterApp1 = await inject({
+        method: 'GET',
+        url: `/api/rooms?date=${targetFrame.date}&includeSlots=1`,
+        ip
+    });
+    const roomInfo1 = roomsAfterApp1.json.find(r => r.code === targetFrame.roomCode);
+    const sangSlot1 = roomInfo1.slots.find(s => s.slotCode === 'CA_SANG');
+    assert.match(sangSlot1.status, /^Còn trống 4\/6 tiết/);
+    assert.equal(sangSlot1.bookableWholeShift, false);
+    assert.equal(sangSlot1.periodStatuses.find(p => p.code === 'T01').status, 'Đã có lịch');
+    assert.equal(sangSlot1.periodStatuses.find(p => p.code === 'T02').status, 'Đã có lịch');
+    assert.equal(sangSlot1.periodStatuses.find(p => p.code === 'T04').status, 'Có yêu cầu chờ duyệt');
+    assert.equal(sangSlot1.periodStatuses.find(p => p.code === 'T06').status, 'Trống');
+
+    // 9.4 Import Excel đổi ca đã có đơn duyệt từng tiết sang CO_DINH -> Atomic rollback; ca sạch khác -> thành công khóa đủ 6 tiết
+    const conflictImport = bookings.importSchedule([
+        { sheet: 'LichPhong', row: 2, roomCode: cleanFrame.roomCode, date: cleanFrame.date, slotCode: cleanFrame.slotCode, status: 'CO_LICH_CO_DINH', note: 'Phải rollback' },
+        { sheet: 'LichPhong', row: 3, roomCode: targetFrame.roomCode, date: targetFrame.date, slotCode: targetFrame.slotCode, status: 'CO_LICH_CO_DINH', note: 'Xung đột T01-T02' }
+    ], []);
+    assert.equal(conflictImport.hasConflict, true);
+    assert.ok(conflictImport.errors.some(e => e.message.includes(code1) && e.message.includes('Tiết 1–2')));
+
+    const cleanImport = bookings.importSchedule([
+        { sheet: 'LichPhong', row: 2, roomCode: cleanFrame.roomCode, date: cleanFrame.date, slotCode: cleanFrame.slotCode, status: 'CO_LICH_CO_DINH', note: 'Lịch cố định mới' }
+    ], []);
+    assert.equal(cleanImport.errors, undefined);
+    const roomsCleanCheck = await inject({ method: 'GET', url: `/api/rooms?date=${cleanFrame.date}&includeSlots=1`, ip });
+    const cleanSlot = roomsCleanCheck.json.find(r => r.code === cleanFrame.roomCode).slots.find(s => s.slotCode === 'CA_SANG');
+    assert.equal(cleanSlot.status, 'Đã có lịch');
+    assert.ok(cleanSlot.periodStatuses.every(p => p.status === 'Đã có lịch' && !p.bookable));
+
+    // 9.5 Tranh chấp đồng thời khi duyệt 2 đơn trùng đúng 1 tiết (T05) từ 2 cán bộ
+    const ord4Res = await bookPeriods(u2, 'Trần Tiết Hai', 'p7u2@gmail.com', targetFrame, ['T05', 'T06'], 'Tranh chấp T05');
+    assert.equal(ord4Res.status, 201);
+    const code4 = ord4Res.json.order.code;
+
+    const [conc1, conc2] = await Promise.all([
+        inject({ method: 'PATCH', url: `/api/reviews/${code3}`, cookie: staff1.cookie, ip, body: { decision: 'approve' } }),
+        inject({ method: 'PATCH', url: `/api/reviews/${code4}`, cookie: staff2.cookie, ip, body: { decision: 'approve' } })
+    ]);
+    assert.deepEqual([conc1.status, conc2.status].sort((a, b) => a - b), [200, 409]);
+
+    const winnerCode = conc1.status === 200 ? code3 : code4;
+    const winnerKeepPeriod = winnerCode === code3 ? 'T04' : 'T06';
+
+    // 9.6 Duyệt approve_cancel cho User 1 (T01, T02) -> chỉ T01, T02 về Trống, tiết của đơn thắng (T04-T05 hoặc T05-T06) vẫn Đã có lịch
+    const reqCancel1 = await inject({
+        method: 'PATCH',
+        url: `/api/bookings/${code1}/request-cancel`,
+        cookie: u1.cookie,
+        ip,
+        body: { reason: 'Đổi sang tuần sau' }
+    });
+    assert.equal(reqCancel1.status, 200);
+
+    const appCancel1 = await inject({
+        method: 'PATCH',
+        url: `/api/reviews/${code1}`,
+        cookie: staff1.cookie,
+        ip,
+        body: { decision: 'approve_cancel' }
+    });
+    assert.equal(appCancel1.status, 200);
+    assert.equal(appCancel1.json.order.status, 'DA_HUY');
+
+    const roomsAfterCancel1 = await inject({ method: 'GET', url: `/api/rooms?date=${targetFrame.date}&includeSlots=1`, ip });
+    const sangAfterCancel = roomsAfterCancel1.json.find(r => r.code === targetFrame.roomCode).slots.find(s => s.slotCode === 'CA_SANG');
+    assert.equal(sangAfterCancel.periodStatuses.find(p => p.code === 'T01').status, 'Trống');
+    assert.equal(sangAfterCancel.periodStatuses.find(p => p.code === 'T02').status, 'Trống');
+    assert.equal(sangAfterCancel.periodStatuses.find(p => p.code === winnerKeepPeriod).status, 'Đã có lịch');
+
+    // 9.7 Outbox email chứa nhãn dải tiết (Tiết 1–2)
+    const mailJobs = [];
+    let j;
+    while ((j = bookings.claimReviewEmail())) mailJobs.push(j);
+    const mail1 = mailJobs.find(m => m.orderCode === code1 && m.result === 'DA_DUYET');
+    assert.ok(mail1, 'Phải có email DA_DUYET cho đơn code1');
+    assert.match(mail1.body, /Tiết 1–2/);
+
+    // 9.8 Đơn đặt 2 phòng khác nhau (sau 1 tuần) -> NHIEU_PHONG
+    const multiRoomFrames = optRes.json.frames.filter(
+        f => f.roomCode.startsWith('D5-') && f.slotCode === 'CA_SANG' && f.status === 'TRONG' && !f.reserved && !f.expired && f.date >= multiMin
+    );
+    const mf1 = multiRoomFrames[0];
+    const mf2 = multiRoomFrames.find(f => f.roomCode !== mf1.roomCode);
+    assert.ok(mf1 && mf2);
+    const capMultiRoom = await getSolvedCaptcha(ip);
+    const multiRoomRes = await inject({
+        method: 'POST',
+        url: '/api/bookings',
+        cookie: u1.cookie,
+        ip,
+        body: {
+            fullName: 'Nguyễn Tiết Một',
+            phone: '0912345678',
+            email: 'p7u1@gmail.com',
+            unit: 'Khoa CNTT',
+            purpose: 'Thi 2 phòng cùng tiết',
+            items: [
+                { roomCode: mf1.roomCode, date: mf1.date, slotCode: mf1.slotCode, periodCode: 'T01' },
+                { roomCode: mf2.roomCode, date: mf2.date, slotCode: mf2.slotCode, periodCode: 'T01' }
+            ],
+            ...capMultiRoom
+        }
+    });
+    assert.equal(multiRoomRes.status, 201);
+    assert.equal(multiRoomRes.json.order.registrationType, 'NHIEU_PHONG');
+});
+
+test('10. Phase 8: Seed 29 ngày, phân tầng ưu tiên 5 bậc (0..6 / >=7), ngoại lệ mềm, Outbox & neo leadDays', async () => {
+    const ip = '10.0.10.1';
+
+    // 10.1 Seed 29 ngày (today -> today + 28) và short-circuit nhanh ở lần gọi thứ 2
+    const day28 = bookings.dateFromToday(28);
+    const framesDay28 = bookings.scheduleFrames.all(day28);
+    assert.ok(framesDay28.length > 0, 'Phải có lịch nền ở ngày today + 28');
+    const secondSeed = bookings.seedAllBuildingsSchedule(28);
+    assert.equal(secondSeed.skipped, true, 'Lần gọi seed thứ 2 phải short-circuit');
+
+    const registerUser = async (username, fullName, email) => {
+        const cap = await getSolvedCaptcha(ip);
+        const r = await inject({
+            method: 'POST',
+            url: '/api/register',
+            ip,
+            body: { username, password: 'Password123', fullName, email, phone: '0987654321', unit: 'Khoa CNTT', ...cap }
+        });
+        assert.equal(r.status, 201);
+        const lg = await login(username, 'Password123', ip);
+        assert.equal(lg.status, 200);
+        return lg;
+    };
+
+    const [staff, uT4, uT3, uT2, uT1, uT1Mix, uT5a, uT5b] = await Promise.all([
+        login('canbo_demo', 'CanBo3260!', ip),
+        registerUser('p8_u1', 'Phạm Thi Cử', 'p8u1@gmail.com'),
+        registerUser('p8_u2', 'Nguyễn Thường', 'p8u2@gmail.com'),
+        registerUser('p8_u3', 'Lê Đặt Xa', 'p8u3@gmail.com'),
+        registerUser('p8_u4', 'Trần Đặt Gấp', 'p8u4@gmail.com'),
+        registerUser('p8_u5', 'Vũ Trộn Ngày', 'p8u5@gmail.com'),
+        registerUser('p8_u6', 'Hoàng Kế Hoạch 1', 'p8u6@gmail.com'),
+        registerUser('p8_u7', 'Đặng Kế Hoạch 2', 'p8u7@gmail.com')
+    ]);
+
+    const optRes = await inject({ method: 'GET', url: '/api/booking-options', cookie: uT4.cookie, ip });
+    assert.equal(optRes.json.singleNearMaxDate, bookings.dateFromToday(6));
+    assert.equal(optRes.json.multiPlannedMinDate, bookings.dateFromToday(7));
+    assert.equal(optRes.json.maxScheduleDate, bookings.dateFromToday(28));
+    assert.ok(optRes.json.hotlinePhone);
+
+    const day6 = optRes.json.singleNearMaxDate;
+    const day7 = optRes.json.multiPlannedMinDate;
+    const day10 = bookings.dateFromToday(10);
+
+    const findFree = (date, prefix, count = 4) => {
+        const list = [];
+        const seenRooms = new Set();
+        for (const f of optRes.json.frames) {
+            if (f.date === date && f.roomCode.startsWith(prefix) && f.slotCode === 'CA_SANG' && f.status === 'TRONG' && !f.reserved && !f.expired && !seenRooms.has(f.roomCode)) {
+                seenRooms.add(f.roomCode);
+                list.push(f);
+                if (list.length >= count) break;
+            }
+        }
+        return list;
+    };
+
+    const [d6r1, d6r2, d6r3, d6r4] = findFree(day6, 'D6-', 4);
+    const [d7r1, d7r2, d7r3, d7r4] = findFree(day7, 'D6-', 4);
+    const [d10r1, d10r2] = findFree(day10, 'D6-', 2);
+    assert.ok(d6r1 && d6r2 && d6r3 && d6r4 && d7r1 && d7r2 && d7r3 && d7r4 && d10r1 && d10r2);
+
+    const submitBooking = async (user, bodyExtra) => {
+        const cap = await getSolvedCaptcha(ip);
+        return inject({
+            method: 'POST',
+            url: '/api/bookings',
+            cookie: user.cookie,
+            ip,
+            body: {
+                fullName: 'Người kiểm thử Phase 8',
+                phone: '0987654321',
+                email: 'testp8@gmail.com',
+                unit: 'Khoa CNTT',
+                purpose: 'Sinh hoạt câu lạc bộ',
+                ...bodyExtra,
+                ...cap
+            }
+        });
+    };
+
+    // 10.6 Gửi 1 phòng kèm bookingMode: 'NHIEU_PHONG' -> chặn 400 kèm MSG_MULTI_ROOM_MIN
+    const badMulti = await submitBooking(uT4, {
+        bookingMode: 'NHIEU_PHONG',
+        roomCode: d10r1.roomCode,
+        date: day10,
+        slotCode: 'CA_SANG',
+        periodCodes: ['T01']
+    });
+    assert.equal(badMulti.status, 400);
+    assert.equal(badMulti.json.error, bookings.MSG_MULTI_ROOM_MIN);
+
+    // 10.2 MOT_PHONG ở today + 6: tier 4 (thi cử) & tier 3 (thường), priorityWarning === null
+    const resT4 = await submitBooking(uT4, {
+        bookingMode: 'MOT_PHONG',
+        purpose: 'Thi kết thúc học phần ET3260',
+        roomCode: d6r1.roomCode,
+        date: day6,
+        slotCode: 'CA_SANG',
+        periodCodes: ['T01', 'T02']
+    });
+    assert.equal(resT4.status, 201);
+    assert.equal(resT4.json.priorityTier, 4);
+    assert.equal(resT4.json.priorityWarning, null);
+
+    const resT3 = await submitBooking(uT3, {
+        bookingMode: 'MOT_PHONG',
+        purpose: 'Sinh hoạt câu lạc bộ tin học',
+        roomCode: d6r2.roomCode,
+        date: day6,
+        slotCode: 'CA_SANG',
+        periodCodes: ['T01']
+    });
+    assert.equal(resT3.status, 201);
+    assert.equal(resT3.json.priorityTier, 3);
+    assert.equal(resT3.json.priorityWarning, null);
+
+    // 10.3 MOT_PHONG ở today + 7 (ngoại lệ đặt xa) -> 201, tier 2, isFarSingleRoom, MSG_SINGLE_FAR_WARNING
+    const resT2 = await submitBooking(uT2, {
+        bookingMode: 'MOT_PHONG',
+        allowOutOfRange: true,
+        purpose: 'Học bù đặt xa',
+        roomCode: d7r1.roomCode,
+        date: day7,
+        slotCode: 'CA_SANG',
+        periodCodes: ['T03']
+    });
+    assert.equal(resT2.status, 201);
+    assert.equal(resT2.json.priorityTier, 2);
+    assert.equal(resT2.json.isFarSingleRoom, true);
+    assert.equal(resT2.json.priorityWarning, bookings.MSG_SINGLE_FAR_WARNING);
+
+    // 10.4 NHIEU_PHONG (2 phòng) ở today + 6 (ngoại lệ đặt gấp) -> 201, tier 1, isRushMultiRoom, warning có hotline
+    const resT1 = await submitBooking(uT1, {
+        bookingMode: 'NHIEU_PHONG',
+        allowOutOfRange: true,
+        items: [
+            { roomCode: d6r3.roomCode, date: day6, slotCode: 'CA_SANG', periodCode: 'T02' },
+            { roomCode: d6r4.roomCode, date: day6, slotCode: 'CA_SANG', periodCode: 'T02' }
+        ]
+    });
+    assert.equal(resT1.status, 201);
+    assert.equal(resT1.json.priorityTier, 1);
+    assert.equal(resT1.json.isRushMultiRoom, true);
+    assert.match(resT1.json.priorityWarning, /02838295299/);
+
+    // 10.5 NHIEU_PHONG trộn ngày (today + 6 và today + 10) -> vẫn bị xếp tier 1
+    const resT1Mix = await submitBooking(uT1Mix, {
+        bookingMode: 'NHIEU_PHONG',
+        allowOutOfRange: true,
+        items: [
+            { roomCode: d6r3.roomCode, date: day6, slotCode: 'CA_SANG', periodCode: 'T03' },
+            { roomCode: d10r2.roomCode, date: day10, slotCode: 'CA_SANG', periodCode: 'T03' }
+        ]
+    });
+    assert.equal(resT1Mix.status, 201);
+    assert.equal(resT1Mix.json.priorityTier, 1);
+
+    // 10.7 NHIEU_PHONG (2 phòng) ở today + 7 (gửi SAU CÙNG) -> 201, tier 5, isHighPriority === true, priorityWarning === null
+    const resT5a = await submitBooking(uT5a, {
+        bookingMode: 'NHIEU_PHONG',
+        items: [
+            { roomCode: d7r1.roomCode, date: day7, slotCode: 'CA_SANG', periodCode: 'T01' },
+            { roomCode: d7r2.roomCode, date: day7, slotCode: 'CA_SANG', periodCode: 'T01' }
+        ]
+    });
+    assert.equal(resT5a.status, 201);
+    assert.equal(resT5a.json.priorityTier, 5);
+    assert.equal(resT5a.json.isHighPriority, true);
+    assert.equal(resT5a.json.priorityWarning, null);
+
+    const resT5b = await submitBooking(uT5b, {
+        bookingMode: 'NHIEU_PHONG',
+        items: [
+            { roomCode: d7r3.roomCode, date: day7, slotCode: 'CA_SANG', periodCode: 'T01' },
+            { roomCode: d7r4.roomCode, date: day7, slotCode: 'CA_SANG', periodCode: 'T01' }
+        ]
+    });
+    assert.equal(resT5b.status, 201);
+    assert.equal(resT5b.json.priorityTier, 5);
+
+    // 10.8 Kiểm tra thứ tự GET /api/reviews: tier 5 (#1, #2 FIFO) -> tier 4 -> tier 3 -> tier 2 -> tier 1
+    const reviewRes = await inject({ method: 'GET', url: '/api/reviews', cookie: staff.cookie, ip });
+    assert.equal(reviewRes.status, 200);
+    const pending = reviewRes.json.filter(o => o.status === 'CHO_DUYET');
+    const pos = code => pending.findIndex(o => o.code === code);
+    const i5a = pos(resT5a.json.order.code);
+    const i5b = pos(resT5b.json.order.code);
+    const i4 = pos(resT4.json.order.code);
+    const i3 = pos(resT3.json.order.code);
+    const i2 = pos(resT2.json.order.code);
+    const i1 = pos(resT1.json.order.code);
+    assert.ok(i5a >= 0 && i5a < i5b && i5b < i4 && i4 < i3 && i3 < i2 && i2 < i1,
+        `Thứ tự phải là tier 5a < 5b < 4 < 3 < 2 < 1, thực tế: ${[i5a, i5b, i4, i3, i2, i1].join(', ')}`);
+
+    // 10.9 Kiểm tra REVIEW_EMAIL_OUTBOX có dòng Mức ưu tiên: và không chứa "spam"
+    const mails = [];
+    let job;
+    while ((job = bookings.claimReviewEmail())) mails.push(job);
+    const mailT5 = mails.find(m => m.orderCode === resT5a.json.order.code && m.result === 'CHO_DUYET');
+    assert.ok(mailT5, 'Outbox phải có email CHO_DUYET cho đơn tier 5');
+    assert.match(mailT5.body, /Mức ưu tiên: Ưu tiên cao • Kế hoạch lớn/);
+    assert.doesNotMatch(mailT5.body, /spam/i);
+
+    // 10.10 Kiểm tra neo leadDays theo submittedAt (không bị tụt bậc khi ngày sử dụng tiến gần)
+    const anchored = bookings.computeOrderPriority({
+        registrationType: 'NHIEU_PHONG',
+        submittedAt: '2026-12-10T02:00:00.000Z',
+        purpose: 'Sự kiện',
+        items: [
+            { roomCode: 'D6-101', date: '2026-12-18' },
+            { roomCode: 'D6-102', date: '2026-12-18' }
+        ]
+    });
+    assert.equal(anchored.leadDaysMin, 8);
+    assert.equal(anchored.priorityTier, 5);
 });

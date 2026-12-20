@@ -66,13 +66,37 @@
     <main class="search-content">
 
         <h1>Tra cứu phòng &amp; Đăng ký</h1>
-        <p class="search-demo-note">Chọn ngày và lọc theo Tòa, Tầng, Phòng, Sức chứa hoặc Ca sử dụng để xem tình trạng 3 ca trong ngày và đăng ký nhanh.</p>
+        <p class="search-demo-note">Chọn số lượng phòng cần mượn, chọn ngày và lọc theo Tòa, Tầng, Phòng, Sức chứa hoặc Ca sử dụng để tra cứu từng tiết.</p>
 
-        <form id="room-search" class="search-box" novalidate>
-            <div class="search-field">
-                <label for="date">Ngày sử dụng *</label>
-                <input id="date" name="date" type="date" min="0001-01-01" max="9999-12-31" required>
+        <section class="search-unified-card" aria-label="Bộ lọc tra cứu phòng và đăng ký">
+            <div id="booking-mode-panel" class="booking-mode-header">
+                <div class="booking-mode-top">
+                    <span class="booking-mode-label">Số lượng phòng cần mượn</span>
+                    <div id="booking-mode-toggle" class="mode-segmented-toggle" role="group" aria-label="Chọn 1 phòng hoặc Nhiều phòng">
+                        <button type="button" class="mode-toggle-btn is-active" data-mode="MOT_PHONG" aria-pressed="true">1 phòng</button>
+                        <button type="button" class="mode-toggle-btn" data-mode="NHIEU_PHONG" aria-pressed="false">Nhiều phòng</button>
+                    </div>
+                </div>
+                <p id="booking-mode-hint" class="booking-mode-hint"></p>
             </div>
+
+            <div id="quick-date-section" class="quick-date-section">
+                <div id="quick-date-pills" class="quick-date-pills" role="group" aria-label="Chọn nhanh ngày sử dụng"></div>
+                <div id="exception-toggle-row" class="exception-toggle-row">
+                    <label class="exception-checkbox-label">
+                        <input type="checkbox" id="exception-checkbox">
+                        <span id="exception-checkbox-text"></span>
+                    </label>
+                </div>
+                <p id="exception-warning-banner" class="exception-warning-banner" role="alert" hidden></p>
+            </div>
+
+            <form id="room-search" class="search-box search-box-unified" novalidate>
+                <div class="search-field">
+                    <label for="date">Ngày sử dụng *</label>
+                    <input id="date" name="date" type="date" min="0001-01-01" max="9999-12-31" required>
+                    <span id="date-clamp-note" class="date-clamp-note" hidden></span>
+                </div>
 
             <div class="search-field">
                 <label for="building">Tòa nhà</label>
@@ -123,10 +147,13 @@
                 <button type="button" id="reset-filters" disabled>Xóa bộ lọc</button>
                 <button type="submit" class="search-button" disabled>Tra cứu phòng</button>
             </div>
-        </form>
+            </form>
+        </section>
+
+        <p id="cart-notice-alert" class="date-range-alert" role="alert" hidden></p>
 
         <div id="search-guide" class="search-guide-box">
-            <strong>Hướng dẫn tra cứu:</strong> Vui lòng chọn <strong>Tòa</strong>, <strong>Tầng</strong>, <strong>Sức chứa</strong> hoặc nhập <strong>Mã phòng</strong> rồi bấm <strong>Tra cứu phòng</strong> để xem lịch sử dụng 3 ca trong ngày.
+            Chọn ngày, bộ lọc hoặc bấm <strong>Tra cứu phòng</strong> để xem tình trạng từng tiết.
         </div>
 
         <p id="room-status" class="room-legend" role="status">Đang tải danh mục phòng…</p>
@@ -159,9 +186,10 @@
     <div id="quick-booking-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="quick-booking-title">
         <div class="modal-card modal-card-wide">
             <h2 id="quick-booking-title" class="modal-title">Đăng ký sử dụng phòng nhanh</h2>
+            <p id="qb-priority-badge" class="qb-priority-badge" hidden>ƯU TIÊN CAO • Nhiều phòng</p>
             <p class="modal-subtitle">Kiểm tra thông tin khung phòng đã chọn, nhập mục đích sử dụng và mã bảo vệ để gửi yêu cầu.</p>
 
-            <form id="quick-booking-form" class="quick-booking-form" method="post">
+            <form id="quick-booking-form" class="quick-booking-form" method="post" novalidate>
                 <div class="quick-booking-grid">
                     <div id="qb-single-fields" class="qb-single-fields">
                         <div class="search-field">
@@ -174,7 +202,7 @@
                             <input id="qb-date" name="date" type="hidden" required>
                         </div>
                         <div class="search-field">
-                            <label for="qb-slot-display">Ca sử dụng</label>
+                            <label for="qb-slot-display">Ca &amp; Tiết sử dụng</label>
                             <input id="qb-slot-display" type="text" readonly>
                             <input id="qb-slot" name="slotCode" type="hidden" required>
                         </div>
@@ -214,6 +242,7 @@
                     </div>
                 </div>
 
+                <p id="qb-priority-warning" class="modal-warning" hidden></p>
                 <p id="qb-warning" class="modal-warning" hidden></p>
                 <p id="qb-error" class="booking-message qb-error-text" role="status"></p>
 

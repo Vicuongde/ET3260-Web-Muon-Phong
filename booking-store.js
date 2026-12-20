@@ -39,7 +39,8 @@ const orderDetailSchema = `(
     room_code TEXT NOT NULL,
     use_date TEXT NOT NULL,
     slot_code TEXT NOT NULL,
-    PRIMARY KEY (order_code, room_code, use_date, slot_code),
+    period_code TEXT NOT NULL REFERENCES TIET_HOC(code),
+    PRIMARY KEY (order_code, room_code, use_date, slot_code, period_code),
     FOREIGN KEY (room_code, use_date, slot_code) REFERENCES LICH_PHONG(room_code, use_date, slot_code)
 ) STRICT`;
 
@@ -88,6 +89,15 @@ db.exec(`
         end_time TEXT NOT NULL,
         CHECK (start_time < end_time)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS TIET_HOC (
+        code TEXT PRIMARY KEY,
+        slot_code TEXT NOT NULL REFERENCES CA_SU_DUNG(code),
+        period_number INTEGER NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        start_time TEXT NOT NULL,
+        end_time TEXT NOT NULL,
+        CHECK (start_time < end_time)
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS LICH_PHONG (
         room_code TEXT NOT NULL REFERENCES PHONG(code),
         use_date TEXT NOT NULL,
@@ -112,6 +122,22 @@ const arrivalDate = new Intl.DateTimeFormat('sv-SE', {
 });
 const dateFromToday = offset => arrivalDate.format(new Date(Date.now() + offset * 86400000));
 
+function toVietnamDateString(isoOrTimestamp) {
+    if (!isoOrTimestamp) return dateFromToday(0);
+    return arrivalDate.format(new Date(isoOrTimestamp));
+}
+
+function diffDaysVN(targetDateStr, baseDateStr = dateFromToday(0)) {
+    const [y, m, d] = targetDateStr.split('-').map(Number);
+    const [by, bm, bd] = baseDateStr.split('-').map(Number);
+    return Math.round((Date.UTC(y, m - 1, d) - Date.UTC(by, bm - 1, bd)) / 86400000);
+}
+const diffDaysFromToday = diffDaysVN;
+
+const MSG_SINGLE_FAR_WARNING = 'Khung sau 1 tuần ưu tiên xếp cho đơn nhiều phòng/lịch thi; đơn lẻ sẽ được xét sau và có thể bị điều chuyển.';
+const MSG_SINGLE_ROOM_ONLY = 'Ở chế độ 1 phòng, bạn chỉ được chọn các tiết/ca trong cùng một phòng. Nếu cần mượn thêm phòng khác, vui lòng chuyển sang chế độ Nhiều phòng.';
+const MSG_MULTI_ROOM_MIN = 'Chế độ nhiều phòng yêu cầu chọn ít nhất 2 phòng khác nhau. Vui lòng chọn thêm phòng khác hoặc chuyển sang chế độ 1 phòng.';
+
 function transaction(operation) {
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -124,7 +150,50 @@ function transaction(operation) {
     }
 }
 
-// Nâng cấp bảng DON_DANG_KY, CHI_TIET_DON_DANG_KY cho CSDL cũ (hỗ trợ YEU_CAU_HUY và NHIEU_PHONG).
+// Đồng bộ khung giờ chuẩn cho CA_SU_DUNG và 15 tiết trong TIET_HOC trước khi migration CHI_TIET_DON_DANG_KY.
+const STANDARD_SLOTS = [
+    ['CA_SANG', 'Ca sáng', '06:45', '11:50'],
+    ['CA_CHIEU', 'Ca chiều', '12:30', '17:35'],
+    ['CA_TOI', 'Ca tối', '17:45', '20:15']
+];
+const STANDARD_PERIODS = [
+    ['T01', 'CA_SANG', 1, 'Tiết 1', '06:45', '07:30'],
+    ['T02', 'CA_SANG', 2, 'Tiết 2', '07:35', '08:20'],
+    ['T03', 'CA_SANG', 3, 'Tiết 3', '08:30', '09:15'],
+    ['T04', 'CA_SANG', 4, 'Tiết 4', '09:20', '10:05'],
+    ['T05', 'CA_SANG', 5, 'Tiết 5', '10:15', '11:00'],
+    ['T06', 'CA_SANG', 6, 'Tiết 6', '11:05', '11:50'],
+    ['T07', 'CA_CHIEU', 7, 'Tiết 7', '12:30', '13:15'],
+    ['T08', 'CA_CHIEU', 8, 'Tiết 8', '13:20', '14:05'],
+    ['T09', 'CA_CHIEU', 9, 'Tiết 9', '14:15', '15:00'],
+    ['T10', 'CA_CHIEU', 10, 'Tiết 10', '15:05', '15:50'],
+    ['T11', 'CA_CHIEU', 11, 'Tiết 11', '16:00', '16:45'],
+    ['T12', 'CA_CHIEU', 12, 'Tiết 12', '16:50', '17:35'],
+    ['T13', 'CA_TOI', 13, 'Tiết 13', '17:45', '18:30'],
+    ['T14', 'CA_TOI', 14, 'Tiết 14', '18:35', '19:20'],
+    ['T15', 'CA_TOI', 15, 'Tiết 15', '19:30', '20:15']
+];
+
+transaction(() => {
+    const upsertSlot = db.prepare(`
+        INSERT INTO CA_SU_DUNG (code, name, start_time, end_time) VALUES (?, ?, ?, ?)
+        ON CONFLICT (code) DO UPDATE SET name = excluded.name, start_time = excluded.start_time, end_time = excluded.end_time
+    `);
+    for (const row of STANDARD_SLOTS) upsertSlot.run(...row);
+
+    const upsertPeriod = db.prepare(`
+        INSERT INTO TIET_HOC (code, slot_code, period_number, name, start_time, end_time) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT (code) DO UPDATE SET
+            slot_code = excluded.slot_code,
+            period_number = excluded.period_number,
+            name = excluded.name,
+            start_time = excluded.start_time,
+            end_time = excluded.end_time
+    `);
+    for (const row of STANDARD_PERIODS) upsertPeriod.run(...row);
+});
+
+// Nâng cấp bảng DON_DANG_KY, CHI_TIET_DON_DANG_KY cho CSDL cũ (hỗ trợ YEU_CAU_HUY, NHIEU_PHONG và TIET_HOC).
 db.exec('PRAGMA foreign_keys = OFF');
 try {
     transaction(() => {
@@ -175,17 +244,25 @@ try {
             WHERE status = 'DA_HUY' AND vai_tro_nguoi_huy IS NULL;
         `);
 
+        const detailCols = db.prepare('PRAGMA table_info(CHI_TIET_DON_DANG_KY)').all();
         const detailTable = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'CHI_TIET_DON_DANG_KY'").get();
-        if (detailTable && /order_code\s+TEXT\s+PRIMARY\s+KEY/i.test(detailTable.sql)) {
+        const needsDetailPeriodMigration = !detailCols.some(col => col.name === 'period_code')
+            || (detailTable && /order_code\s+TEXT\s+PRIMARY\s+KEY/i.test(detailTable.sql));
+        if (needsDetailPeriodMigration) {
             db.exec(`
                 CREATE TABLE CHI_TIET_DON_DANG_KY_MIGRATION ${orderDetailSchema};
-                INSERT INTO CHI_TIET_DON_DANG_KY_MIGRATION (order_code, room_code, use_date, slot_code)
-                SELECT order_code, room_code, use_date, slot_code FROM CHI_TIET_DON_DANG_KY;
+                INSERT OR IGNORE INTO CHI_TIET_DON_DANG_KY_MIGRATION (order_code, room_code, use_date, slot_code, period_code)
+                SELECT c.order_code, c.room_code, c.use_date, c.slot_code, t.code
+                FROM CHI_TIET_DON_DANG_KY c
+                JOIN TIET_HOC t ON t.slot_code = c.slot_code;
                 DROP TABLE CHI_TIET_DON_DANG_KY;
                 ALTER TABLE CHI_TIET_DON_DANG_KY_MIGRATION RENAME TO CHI_TIET_DON_DANG_KY;
-                CREATE INDEX idx_order_frame ON CHI_TIET_DON_DANG_KY(room_code, use_date, slot_code);
-                CREATE INDEX idx_chi_tiet_date_order ON CHI_TIET_DON_DANG_KY(use_date, order_code);
+                CREATE INDEX IF NOT EXISTS idx_order_frame ON CHI_TIET_DON_DANG_KY(room_code, use_date, slot_code);
+                CREATE INDEX IF NOT EXISTS idx_chi_tiet_date_order ON CHI_TIET_DON_DANG_KY(use_date, order_code);
+                CREATE INDEX IF NOT EXISTS idx_chi_tiet_slot_period ON CHI_TIET_DON_DANG_KY(use_date, room_code, slot_code, period_code, order_code);
             `);
+        } else {
+            db.exec('CREATE INDEX IF NOT EXISTS idx_chi_tiet_slot_period ON CHI_TIET_DON_DANG_KY(use_date, room_code, slot_code, period_code, order_code);');
         }
 
         if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('Không thể chuyển dữ liệu đơn đăng ký.');
@@ -302,10 +379,11 @@ transaction(() => {
         }
     }
 
-    const addSlot = db.prepare('INSERT OR IGNORE INTO CA_SU_DUNG VALUES (?, ?, ?, ?)');
-    addSlot.run('CA_SANG', 'Ca sáng', '08:00', '10:00');
-    addSlot.run('CA_CHIEU', 'Ca chiều', '13:30', '15:30');
-    addSlot.run('CA_TOI', 'Ca tối', '18:00', '20:00');
+    const addSlot = db.prepare(`
+        INSERT INTO CA_SU_DUNG (code, name, start_time, end_time) VALUES (?, ?, ?, ?)
+        ON CONFLICT (code) DO UPDATE SET name = excluded.name, start_time = excluded.start_time, end_time = excluded.end_time
+    `);
+    for (const row of STANDARD_SLOTS) addSlot.run(...row);
 
     const addFrame = db.prepare('INSERT OR IGNORE INTO LICH_PHONG (room_code, use_date, slot_code, status) VALUES (?, ?, ?, ?)');
     const addFrameWithNote = db.prepare('INSERT OR IGNORE INTO LICH_PHONG (room_code, use_date, slot_code, status, note) VALUES (?, ?, ?, ?, ?)');
@@ -386,8 +464,8 @@ const sampleCourses = [
     'Lịch giảng dạy chính khóa - SSH1111 (Triết học Mác - Lênin)'
 ];
 
-// Bổ sung an toàn (idempotent) trạng thái hoạt động và lịch nền 15 ngày (hôm nay -> +14 ngày) cho TOÀN BỘ tòa nhà trong PHONG.
-function seedAllBuildingsSchedule(daysAhead = 14) {
+// Bổ sung an toàn (idempotent) trạng thái hoạt động và lịch nền 29 ngày (hôm nay -> +28 ngày) cho TOÀN BỘ tòa nhà trong PHONG.
+function seedAllBuildingsSchedule(daysAhead = 28) {
     const startDate = dateFromToday(0);
     const endDate = dateFromToday(daysAhead);
     const daysCount = daysAhead + 1;
@@ -471,7 +549,7 @@ function seedAllBuildingsSchedule(daysAhead = 14) {
     });
 }
 
-seedAllBuildingsSchedule(14);
+seedAllBuildingsSchedule(28);
 
 const roomDetails = db.prepare('SELECT code, active, capacity, room_type AS roomType, demo FROM PHONG');
 const slotByCode = db.prepare(`
@@ -487,22 +565,138 @@ const saveFrame = db.prepare(`
     INSERT INTO LICH_PHONG (room_code, use_date, slot_code, status, note) VALUES (?, ?, ?, ?, ?)
     ON CONFLICT (room_code, use_date, slot_code) DO UPDATE SET status = excluded.status, note = excluded.note
 `);
+const periods = db.prepare(`
+    SELECT code, slot_code AS slotCode, period_number AS periodNumber, name, start_time AS startTime, end_time AS endTime
+    FROM TIET_HOC
+    ORDER BY period_number
+`);
+const periodByCode = db.prepare(`
+    SELECT code, slot_code AS slotCode, period_number AS periodNumber, name, start_time AS startTime, end_time AS endTime
+    FROM TIET_HOC
+    WHERE code = ?
+`);
+const periodsCatalogList = periods.all();
+const periodMapByCode = new Map(periodsCatalogList.map(p => [p.code, p]));
+const periodsBySlotMap = new Map();
+for (const p of periodsCatalogList) {
+    const list = periodsBySlotMap.get(p.slotCode);
+    if (list) list.push(p);
+    else periodsBySlotMap.set(p.slotCode, [p]);
+}
+
+function summarizeSlotPeriods(slotCode, periodCodes, catalogList = periodsCatalogList) {
+    const slotPeriods = catalogList.filter(p => p.slotCode === slotCode).sort((a, b) => a.periodNumber - b.periodNumber);
+    const wantedSet = new Set(periodCodes || []);
+    const matched = slotPeriods.filter(p => wantedSet.has(p.code));
+    if (!matched.length) {
+        return { label: '', shortLabel: '', timeRange: '', isWholeShift: false, startTime: '', endTime: '' };
+    }
+    const first = matched[0];
+    const last = matched[matched.length - 1];
+    const isWholeShift = slotPeriods.length > 0 && matched.length === slotPeriods.length;
+    if (isWholeShift) {
+        const timeRange = `${first.startTime}–${last.endTime}`;
+        return {
+            label: `Cả ca (Tiết ${first.periodNumber}–${last.periodNumber} • ${timeRange})`,
+            shortLabel: `Cả ca (Tiết ${first.periodNumber}–${last.periodNumber})`,
+            timeRange,
+            isWholeShift: true,
+            startTime: first.startTime,
+            endTime: last.endTime
+        };
+    }
+
+    const runs = [];
+    for (const p of matched) {
+        const prev = runs[runs.length - 1];
+        if (prev && p.periodNumber === prev[prev.length - 1].periodNumber + 1) {
+            prev.push(p);
+        } else {
+            runs.push([p]);
+        }
+    }
+    const numberText = runs.map(run =>
+        run.length === 1
+            ? `${run[0].periodNumber}`
+            : `${run[0].periodNumber}–${run[run.length - 1].periodNumber}`
+    ).join(', ');
+    const timeRange = runs.map(run => `${run[0].startTime}–${run[run.length - 1].endTime}`).join(', ');
+    return {
+        label: `Tiết ${numberText} (${timeRange})`,
+        shortLabel: `Tiết ${numberText}`,
+        timeRange,
+        isWholeShift: false,
+        startTime: first.startTime,
+        endTime: last.endTime
+    };
+}
+
+function groupOrderItems(items) {
+    const groups = new Map();
+    for (const item of items) {
+        const key = `${item.roomCode}|${item.date}|${item.slotCode}`;
+        let group = groups.get(key);
+        if (!group) {
+            group = {
+                roomCode: item.roomCode,
+                date: item.date,
+                slotCode: item.slotCode,
+                slotName: item.slotName,
+                slotStartTime: item.slotStartTime ?? item.startTime,
+                slotEndTime: item.slotEndTime ?? item.endTime,
+                periodCodes: []
+            };
+            groups.set(key, group);
+        }
+        if (item.periodCode) group.periodCodes.push(item.periodCode);
+    }
+    return [...groups.values()].map(group => {
+        const summary = summarizeSlotPeriods(group.slotCode, group.periodCodes);
+        return {
+            ...group,
+            periodLabel: summary.label,
+            periodShortLabel: summary.shortLabel,
+            timeRange: summary.timeRange || `${group.slotStartTime}–${group.slotEndTime}`,
+            isWholeShift: summary.isWholeShift,
+            startTime: summary.startTime || group.slotStartTime,
+            endTime: summary.endTime || group.slotEndTime
+        };
+    });
+}
+
 const activeOrders = db.prepare(`
     SELECT d.code, d.user_id AS userId, d.full_name AS fullName, d.unit, d.purpose,
-        d.submitted_at AS submittedAt, d.status
+        d.submitted_at AS submittedAt, d.status, c.period_code AS periodCode
     FROM CHI_TIET_DON_DANG_KY c JOIN DON_DANG_KY d ON d.code = c.order_code
     WHERE c.room_code = ? AND c.use_date = ? AND c.slot_code = ?
         AND d.status IN ('CHO_DUYET', 'DA_DUYET', 'YEU_CAU_HUY')
+    ORDER BY d.submitted_at, d.code, c.period_code
+`);
+const activeOrdersByPeriod = db.prepare(`
+    SELECT d.code, d.user_id AS userId, d.full_name AS fullName, d.unit, d.purpose,
+        d.submitted_at AS submittedAt, d.status
+    FROM CHI_TIET_DON_DANG_KY c JOIN DON_DANG_KY d ON d.code = c.order_code
+    WHERE c.room_code = ? AND c.use_date = ? AND c.slot_code = ? AND c.period_code = ?
+        AND d.status IN ('CHO_DUYET', 'DA_DUYET', 'YEU_CAU_HUY')
     ORDER BY d.submitted_at, d.code
+`);
+const activePeriodOrdersOnDateStmt = db.prepare(`
+    SELECT c.room_code AS roomCode, c.slot_code AS slotCode, c.period_code AS periodCode,
+        d.code AS orderCode, d.user_id AS userId, d.status
+    FROM CHI_TIET_DON_DANG_KY c JOIN DON_DANG_KY d ON d.code = c.order_code
+    WHERE c.use_date = ? AND d.status IN ('CHO_DUYET', 'DA_DUYET', 'YEU_CAU_HUY')
 `);
 const isReservedStatus = status => status === 'DA_DUYET' || status === 'YEU_CAU_HUY';
 const orderItemsStmt = db.prepare(`
     SELECT c.room_code AS roomCode, c.use_date AS date, c.slot_code AS slotCode,
-        s.name AS slotName, s.start_time AS startTime, s.end_time AS endTime
+        c.period_code AS periodCode, t.period_number AS periodNumber, t.name AS periodName,
+        s.name AS slotName, t.start_time AS startTime, t.end_time AS endTime,
+        s.start_time AS slotStartTime, s.end_time AS slotEndTime
     FROM CHI_TIET_DON_DANG_KY c
     JOIN CA_SU_DUNG s ON s.code = c.slot_code
+    JOIN TIET_HOC t ON t.code = c.period_code
     WHERE c.order_code = ?
-    ORDER BY c.use_date, c.room_code, s.start_time
+    ORDER BY c.use_date, c.room_code, s.start_time, t.period_number
 `);
 const orderBaseSelect = `
     SELECT d.code, d.status, d.loai_dang_ky AS registrationType, d.user_id AS username,
@@ -520,16 +714,24 @@ const orderBaseSelect = `
 function hydrateOrder(row) {
     if (!row) return null;
     const items = orderItemsStmt.all(row.code);
-    const first = items[0] ?? {};
-    return {
+    const groupedItems = groupOrderItems(items);
+    const firstGroup = groupedItems[0] ?? {};
+    const hydrated = {
         ...row,
-        roomCode: first.roomCode ?? '',
-        date: first.date ?? '',
-        slotCode: first.slotCode ?? '',
-        slotName: first.slotName ?? '',
-        startTime: first.startTime ?? '',
-        endTime: first.endTime ?? '',
+        roomCode: firstGroup.roomCode ?? '',
+        date: firstGroup.date ?? '',
+        slotCode: firstGroup.slotCode ?? '',
+        slotName: firstGroup.slotName ?? '',
+        startTime: firstGroup.startTime ?? '',
+        endTime: firstGroup.endTime ?? '',
+        periodCodes: firstGroup.periodCodes ?? [],
+        periodLabel: firstGroup.periodLabel ?? '',
+        groupedItems,
         items
+    };
+    return {
+        ...hydrated,
+        ...computeOrderPriority(hydrated)
     };
 }
 const ordersForUserRaw = db.prepare(orderBaseSelect + ' WHERE d.user_id = ? ORDER BY d.submitted_at DESC, d.code');
@@ -579,13 +781,15 @@ const emailLogsByOrder = db.prepare(`
     ORDER BY id
 `);
 
-function slotHasStarted(date, startTime) {
-    return Date.parse(`${date}T${startTime}:00+07:00`) <= Date.now();
+function periodHasStarted(date, startTime, nowMs = Date.now()) {
+    return Date.parse(`${date}T${startTime}:00+07:00`) <= nowMs;
 }
+
+const slotHasStarted = periodHasStarted;
 
 function orderHasAnyStartedSlot(order) {
     const items = order.items?.length ? order.items : [{ date: order.date, startTime: order.startTime }];
-    return items.some(item => item.date && item.startTime && slotHasStarted(item.date, item.startTime));
+    return items.some(item => item.date && item.startTime && periodHasStarted(item.date, item.startTime));
 }
 
 function listBookingRecords(filters) {
@@ -613,7 +817,7 @@ const maxOrderSeq = db.prepare(`
         AND LENGTH(SUBSTR(code, 3)) >= 6
         AND SUBSTR(code, 3) NOT GLOB '*[^0-9]*'
 `);
-const addDetail = db.prepare('INSERT INTO CHI_TIET_DON_DANG_KY (order_code, room_code, use_date, slot_code) VALUES (?, ?, ?, ?)');
+const addDetail = db.prepare('INSERT INTO CHI_TIET_DON_DANG_KY (order_code, room_code, use_date, slot_code, period_code) VALUES (?, ?, ?, ?, ?)');
 const DAILY_CANCEL_LIMIT = 3;
 const CANCEL_COOLDOWN_SECONDS = 60;
 
@@ -716,23 +920,38 @@ const overlappingPendingCodesStmt = db.prepare(`
     SELECT DISTINCT c2.order_code AS code
     FROM CHI_TIET_DON_DANG_KY c1
     JOIN CHI_TIET_DON_DANG_KY c2
-        ON c2.room_code = c1.room_code AND c2.use_date = c1.use_date AND c2.slot_code = c1.slot_code
+        ON c2.room_code = c1.room_code
+        AND c2.use_date = c1.use_date
+        AND c2.slot_code = c1.slot_code
+        AND c2.period_code = c1.period_code
     JOIN DON_DANG_KY d2 ON d2.code = c2.order_code
     WHERE c1.order_code = ? AND c2.order_code <> ? AND d2.status = 'CHO_DUYET'
     ORDER BY d2.submitted_at, d2.code
+`);
+const overlappingPendingPeriodRowsStmt = db.prepare(`
+    SELECT c2.order_code AS code, c1.room_code AS roomCode, c1.use_date AS date,
+        c1.slot_code AS slotCode, c1.period_code AS periodCode, s.name AS slotName
+    FROM CHI_TIET_DON_DANG_KY c1
+    JOIN CHI_TIET_DON_DANG_KY c2
+        ON c2.room_code = c1.room_code
+        AND c2.use_date = c1.use_date
+        AND c2.slot_code = c1.slot_code
+        AND c2.period_code = c1.period_code
+    JOIN DON_DANG_KY d2 ON d2.code = c2.order_code
+    JOIN CA_SU_DUNG s ON s.code = c1.slot_code
+    WHERE c1.order_code = ? AND c2.order_code <> ? AND d2.status = 'CHO_DUYET'
+    ORDER BY d2.submitted_at, d2.code, c1.use_date, c1.room_code, c1.period_code
 `);
 const setReview = db.prepare(`
     UPDATE DON_DANG_KY
     SET status = ?, reviewed_by = ?, reviewed_at = ?, rejection_reason = ?
     WHERE code = ? AND status = 'CHO_DUYET'
 `);
-const rejectConflicts = db.prepare(`
-    UPDATE DON_DANG_KY SET status = 'TU_CHOI', reviewed_by = 'HỆ THỐNG',
+const rejectSingleConflictStmt = db.prepare(`
+    UPDATE DON_DANG_KY
+    SET status = 'TU_CHOI', reviewed_by = 'HỆ THỐNG',
         reviewed_at = ?, rejection_reason = ?, approved_order_code = ?
-    WHERE status = 'CHO_DUYET' AND code <> ? AND code IN (
-        SELECT order_code FROM CHI_TIET_DON_DANG_KY WHERE room_code = ? AND use_date = ? AND slot_code = ?
-    )
-    RETURNING code
+    WHERE code = ? AND status = 'CHO_DUYET'
 `);
 const enqueueEmail = db.prepare(`
     INSERT INTO REVIEW_EMAIL_OUTBOX (order_code, result, recipient, subject, body, created_at)
@@ -781,18 +1000,168 @@ const scheduleFrames = db.prepare(`
 
 const pendingWarning = 'Đã có đơn của người khác đang chờ duyệt cho khung này.';
 
+const HIGH_PRIORITY_PHRASES = [
+    'kiểm tra', 'học bù', 'giảng dạy', 'thực hành',
+    'bảo vệ', 'đồ án', 'tuyển sinh', 'ôn thi', 'lớp học phần'
+];
+const HIGH_PRIORITY_SINGLE_WORD = /(^|[^\p{L}\p{N}])thi([^\p{L}\p{N}]|$)/u;
+const MEDIUM_PRIORITY_PHRASES = [
+    'hội thảo', 'seminar', 'tập huấn', 'nghiên cứu',
+    'khoa', 'viện', 'bộ môn', 'họp', 'tọa đàm'
+];
+
+function getHotlineContact() {
+    const staff = db.prepare("SELECT phone, email FROM NGUOI_DUNG WHERE username = 'canbo_demo'").get();
+    return {
+        hotlinePhone: staff?.phone || '02838295299',
+        hotlineEmail: staff?.email || 'khdtkt@ueh.edu.vn'
+    };
+}
+
+function getMultiRushWarning() {
+    const { hotlinePhone, hotlineEmail } = getHotlineContact();
+    return `Đơn đặt nhiều phòng gấp trong vòng 7 ngày (0–6 ngày) sẽ được xếp mức Đặt gấp — Ưu tiên thấp. Nếu cần xử lý khẩn, vui lòng liên hệ trực tiếp Phòng KHĐT-KT (${hotlinePhone} / ${hotlineEmail}).`;
+}
+
+function computeOrderPriority(order, previewBaseDate = null) {
+    const items = Array.isArray(order.items) && order.items.length
+        ? order.items
+        : (order.roomCode ? [{ roomCode: order.roomCode, date: order.date }] : []);
+    const distinctRooms = new Set(items.map(i => i.roomCode).filter(Boolean));
+    const roomCount = distinctRooms.size || (order.roomCode ? 1 : 0);
+    const isMultiRoom = order.registrationType === 'NHIEU_PHONG' || roomCount >= 2;
+
+    const baseDate = previewBaseDate || (order.submittedAt ? toVietnamDateString(order.submittedAt) : dateFromToday(0));
+    const dates = [...new Set(items.map(i => i.date).filter(Boolean))];
+    const leadDaysList = dates.map(d => diffDaysVN(d, baseDate));
+    const leadDaysMin = leadDaysList.length ? Math.min(...leadDaysList) : 0;
+    const leadDaysMax = leadDaysList.length ? Math.max(...leadDaysList) : 0;
+
+    const normalized = String(order.purpose || '').toLowerCase().normalize('NFC');
+    const isAcademicHigh = HIGH_PRIORITY_SINGLE_WORD.test(normalized)
+        || HIGH_PRIORITY_PHRASES.some(kw => normalized.includes(kw));
+
+    if (isMultiRoom && leadDaysMin >= 7) {
+        return {
+            priorityTier: 5,
+            priorityKey: 'MULTI_PLANNED',
+            priorityLabel: 'Ưu tiên cao • Kế hoạch lớn',
+            priorityShortLabel: 'Ưu tiên cao',
+            priorityReason: `Đơn nhiều phòng (${roomCount} phòng) đặt trước ${leadDaysMin} ngày (≥ 7 ngày) — kế hoạch lớn được ưu tiên xét duyệt cao nhất.`,
+            priorityWarning: null,
+            isHighPriority: true,
+            isMultiRoom: true,
+            isRushMultiRoom: false,
+            isFarSingleRoom: false,
+            distinctRoomsCount: roomCount,
+            leadDaysMin,
+            leadDaysMax
+        };
+    }
+
+    if (isMultiRoom && leadDaysMin < 7) {
+        return {
+            priorityTier: 1,
+            priorityKey: 'MULTI_RUSH',
+            priorityLabel: 'Đặt gấp • Ưu tiên thấp',
+            priorityShortLabel: 'Đặt gấp',
+            priorityReason: `Đơn nhiều phòng (${roomCount} phòng) có ngày sử dụng gần nhất cách ngày gửi ${Math.max(0, leadDaysMin)} ngày (< 7 ngày).`,
+            priorityWarning: getMultiRushWarning(),
+            isHighPriority: false,
+            isMultiRoom: true,
+            isRushMultiRoom: true,
+            isFarSingleRoom: false,
+            distinctRoomsCount: roomCount,
+            leadDaysMin,
+            leadDaysMax
+        };
+    }
+
+    if (!isMultiRoom && leadDaysMax >= 7) {
+        return {
+            priorityTier: 2,
+            priorityKey: 'SINGLE_FAR',
+            priorityLabel: 'Ưu tiên thường • Đặt xa (xét sau)',
+            priorityShortLabel: 'Đặt xa (xét sau)',
+            priorityReason: `Đơn 1 phòng đặt xa (${leadDaysMax} ngày ≥ 7 ngày); xét sau đơn nhiều phòng và đơn gần ngày.`,
+            priorityWarning: MSG_SINGLE_FAR_WARNING,
+            isHighPriority: false,
+            isMultiRoom: false,
+            isRushMultiRoom: false,
+            isFarSingleRoom: true,
+            distinctRoomsCount: roomCount,
+            leadDaysMin,
+            leadDaysMax
+        };
+    }
+
+    if (isAcademicHigh) {
+        return {
+            priorityTier: 4,
+            priorityKey: 'SINGLE_NEAR_ACADEMIC',
+            priorityLabel: 'Ưu tiên thường • Học bù/Thi cử',
+            priorityShortLabel: 'Học bù/Thi cử',
+            priorityReason: 'Đơn 1 phòng trong tuần (0–6 ngày) phục vụ đào tạo, học bù hoặc thi cử.',
+            priorityWarning: null,
+            isHighPriority: false,
+            isMultiRoom: false,
+            isRushMultiRoom: false,
+            isFarSingleRoom: false,
+            distinctRoomsCount: roomCount,
+            leadDaysMin,
+            leadDaysMax
+        };
+    }
+
+    return {
+        priorityTier: 3,
+        priorityKey: 'SINGLE_NEAR_STANDARD',
+        priorityLabel: 'Ưu tiên thường',
+        priorityShortLabel: 'Ưu tiên thường',
+        priorityReason: 'Đơn 1 phòng trong tuần (0–6 ngày) theo thứ tự gửi FIFO.',
+        priorityWarning: null,
+        isHighPriority: false,
+        isMultiRoom: false,
+        isRushMultiRoom: false,
+        isFarSingleRoom: false,
+        distinctRoomsCount: roomCount,
+        leadDaysMin,
+        leadDaysMax
+    };
+}
+
+const classifyOrderPriority = computeOrderPriority;
+
+function comparePriorityThenFifo(a, b) {
+    const tierDiff = (b.priorityTier ?? 0) - (a.priorityTier ?? 0);
+    if (tierDiff !== 0) return tierDiff;
+    const timeDiff = Date.parse(a.submittedAt) - Date.parse(b.submittedAt);
+    if (timeDiff !== 0) return timeDiff;
+    return String(a.code).localeCompare(String(b.code), 'en', { numeric: true });
+}
+
 function listReviewQueue() {
-    return reviewQueueRaw.all().map(raw => {
+    const enriched = reviewQueueRaw.all().map(raw => {
         const order = hydrateOrder(raw);
         const conflictCount = order.status === 'CHO_DUYET'
             ? overlappingPendingCodesStmt.all(order.code, order.code).length
             : 0;
         return {
             ...order,
+            ...classifyOrderPriority(order),
             conflictCount,
             expired: orderHasAnyStartedSlot(order)
         };
     });
+
+    const cancelReqs = enriched
+        .filter(o => o.status === 'YEU_CAU_HUY')
+        .sort((a, b) => Date.parse(a.cancelRequestedAt || a.submittedAt) - Date.parse(b.cancelRequestedAt || b.submittedAt));
+    const pending = enriched
+        .filter(o => o.status === 'CHO_DUYET')
+        .sort(comparePriorityThenFifo);
+
+    return [...cancelReqs, ...pending];
 }
 
 function getStaffRoomSchedule({ date = '', slotCode = '', roomCode = '' } = {}) {
@@ -845,24 +1214,34 @@ function importSchedule(rows, validationErrors) {
 
             const key = [roomCode, date, slotCode];
             const orders = activeOrders.all(...key);
-            const approved = orders.find(order => isReservedStatus(order.status));
-            if (status !== 'TRONG' && approved) {
+            const approvedRows = orders.filter(order => isReservedStatus(order.status));
+            if (status !== 'TRONG' && approvedRows.length > 0) {
+                const byCode = new Map();
+                for (const rowOrder of approvedRows) {
+                    const list = byCode.get(rowOrder.code) ?? [];
+                    if (rowOrder.periodCode) list.push(rowOrder.periodCode);
+                    byCode.set(rowOrder.code, list);
+                }
+                const conflictDetails = [...byCode.entries()].map(([orderCode, pCodes]) => {
+                    const sum = summarizeSlotPeriods(slotCode, pCodes);
+                    return sum.label ? `${orderCode} (${sum.label})` : orderCode;
+                }).join(', ');
                 errors.push({
                     sheet,
                     row,
-                    message: `Khung đã có đơn được duyệt (${approved.code}). Không được ghi đè; chỉ được nhập TRONG hoặc hủy đơn đã duyệt trước.`
+                    message: `Khung đã có đơn được duyệt (${conflictDetails}). Không được ghi đè; chỉ được nhập TRONG hoặc hủy đơn đã duyệt trước.`
                 });
                 hasConflict = true;
                 continue;
             }
 
             if (status !== 'TRONG') {
-                const pendingCount = orders.filter(order => order.status === 'CHO_DUYET').length;
-                if (pendingCount > 0) {
+                const pendingCodes = new Set(orders.filter(order => order.status === 'CHO_DUYET').map(order => order.code));
+                if (pendingCodes.size > 0) {
                     warnings.push({
                         sheet,
                         row,
-                        message: `Khung ${roomCode} (${date}, ${slotCode}) đang có ${pendingCount} đơn chờ duyệt; sau khi cập nhật trạng thái này, các đơn chờ sẽ không thể duyệt.`
+                        message: `Khung ${roomCode} (${date}, ${slotCode}) đang có ${pendingCodes.size} đơn chờ duyệt; sau khi cập nhật trạng thái này, các đơn chờ sẽ không thể duyệt.`
                     });
                 }
             } else if (room.active === 0) {
@@ -924,10 +1303,166 @@ function addWorkingDays(isoDate, workingDays) {
 
 const activeOrdersFromDateStmt = db.prepare(`
     SELECT c.room_code AS roomCode, c.use_date AS date, c.slot_code AS slotCode,
-        d.user_id AS userId, d.status
+        c.period_code AS periodCode, d.code AS orderCode, d.user_id AS userId, d.status
     FROM CHI_TIET_DON_DANG_KY c JOIN DON_DANG_KY d ON d.code = c.order_code
     WHERE c.use_date >= ? AND d.status IN ('CHO_DUYET', 'DA_DUYET', 'YEU_CAU_HUY')
 `);
+
+function getDailyPeriodOrders(date) {
+    const map = new Map();
+    for (const row of activePeriodOrdersOnDateStmt.all(date)) {
+        const key = `${row.roomCode}|${row.slotCode}|${row.periodCode}`;
+        const list = map.get(key);
+        if (list) list.push(row);
+        else map.set(key, [row]);
+    }
+    return map;
+}
+
+function computeSlotPeriodSummary(roomActive, date, slot, frame, periodOrdersMap, nowMs = Date.now()) {
+    const slotPeriods = periodsBySlotMap.get(slot.code) ?? [];
+    const totalPeriods = slotPeriods.length;
+
+    if (!frame) {
+        const periodStatuses = slotPeriods.map(p => {
+            const hasStarted = periodHasStarted(date, p.startTime, nowMs);
+            return {
+                code: p.code,
+                name: p.name,
+                periodNumber: p.periodNumber,
+                startTime: p.startTime,
+                endTime: p.endTime,
+                hasStarted,
+                status: 'Chưa mở lịch',
+                pendingCount: 0,
+                note: null,
+                bookable: false,
+                occupiedByApproved: false
+            };
+        });
+        return {
+            status: 'Chưa mở lịch',
+            note: null,
+            reserved: false,
+            pending: false,
+            expired: periodStatuses.every(p => p.hasStarted),
+            hasStarted: periodStatuses.every(p => p.hasStarted),
+            canBook: false,
+            bookableWholeShift: false,
+            totalPeriods,
+            bookedPeriodsCount: 0,
+            availablePeriodsCount: 0,
+            pendingPeriodsCount: 0,
+            periodStatuses
+        };
+    }
+
+    let bookedCount = 0;
+    let pendingFreeCount = 0;
+    let availableCount = 0;
+    let startedCount = 0;
+
+    const periodStatuses = slotPeriods.map(p => {
+        const hasStarted = periodHasStarted(date, p.startTime, nowMs);
+        if (hasStarted) startedCount++;
+
+        const orders = periodOrdersMap.get(`${frame.roomCode}|${slot.code}|${p.code}`) ?? [];
+        const occupiedByApproved = orders.some(o => isReservedStatus(o.status));
+        const pendingOrders = orders.filter(o => o.status === 'CHO_DUYET');
+        const pendingCount = new Set(pendingOrders.map(o => o.orderCode)).size;
+
+        let status;
+        let bookable = false;
+        let note = frame.note ?? null;
+
+        if (frame.status === 'CO_LICH_CO_DINH') {
+            status = 'Đã có lịch';
+            note = frame.note || 'Lịch cố định';
+        } else if (frame.status === 'KHONG_KHA_DUNG') {
+            status = 'Không khả dụng';
+            note = frame.note || 'Không khả dụng';
+        } else if (occupiedByApproved) {
+            status = 'Đã có lịch';
+            note = 'Đã có đơn được duyệt';
+            bookedCount++;
+        } else if (pendingCount > 0) {
+            status = 'Có yêu cầu chờ duyệt';
+            note = `${pendingCount} đơn chờ duyệt`;
+            bookable = Boolean(roomActive && !hasStarted);
+            if (!hasStarted) {
+                pendingFreeCount++;
+                availableCount++;
+            }
+        } else {
+            status = 'Trống';
+            bookable = Boolean(roomActive && !hasStarted);
+            if (!hasStarted) availableCount++;
+        }
+
+        return {
+            code: p.code,
+            name: p.name,
+            periodNumber: p.periodNumber,
+            startTime: p.startTime,
+            endTime: p.endTime,
+            hasStarted,
+            status,
+            pendingCount,
+            note,
+            bookable,
+            occupiedByApproved: Boolean(occupiedByApproved || frame.status === 'CO_LICH_CO_DINH')
+        };
+    });
+
+    let slotStatus;
+    let bookableWholeShift = false;
+    let hasStarted = false;
+    let note = frame.note ?? null;
+
+    if (frame.status === 'CO_LICH_CO_DINH') {
+        slotStatus = 'Đã có lịch';
+        note = frame.note || 'Lịch cố định';
+    } else if (frame.status === 'KHONG_KHA_DUNG') {
+        slotStatus = 'Không khả dụng';
+        note = frame.note || 'Không khả dụng';
+    } else if (bookedCount === totalPeriods) {
+        slotStatus = 'Đã có lịch';
+        note = 'Đã có đơn được duyệt cả ca';
+    } else if (availableCount === 0) {
+        slotStatus = 'Trống';
+        hasStarted = true;
+        note = 'Các tiết còn trống đã quá giờ bắt đầu';
+    } else if (bookedCount === 0 && pendingFreeCount === 0 && startedCount === 0) {
+        slotStatus = 'Trống';
+        bookableWholeShift = Boolean(roomActive);
+    } else if (bookedCount === 0 && pendingFreeCount > 0 && startedCount === 0) {
+        slotStatus = 'Có yêu cầu chờ duyệt';
+        bookableWholeShift = Boolean(roomActive);
+        note = `${pendingFreeCount}/${totalPeriods} tiết đang có đơn chờ duyệt`;
+    } else {
+        slotStatus = `Còn trống ${availableCount}/${totalPeriods} tiết`;
+        bookableWholeShift = false;
+        note = pendingFreeCount > 0
+            ? `Còn ${availableCount}/${totalPeriods} tiết có thể đặt (${pendingFreeCount} tiết đang có đơn chờ) — mở mũi tên để chọn tiết.`
+            : `Còn ${availableCount}/${totalPeriods} tiết trống — mở mũi tên để chọn từng tiết.`;
+    }
+
+    return {
+        status: slotStatus,
+        note,
+        reserved: Boolean(frame.status === 'CO_LICH_CO_DINH' || bookedCount === totalPeriods),
+        pending: pendingFreeCount > 0,
+        expired: hasStarted,
+        hasStarted,
+        canBook: bookableWholeShift,
+        bookableWholeShift,
+        totalPeriods,
+        bookedPeriodsCount: bookedCount,
+        availablePeriodsCount: availableCount,
+        pendingPeriodsCount: pendingFreeCount,
+        periodStatuses
+    };
+}
 
 function getOptions(userId) {
     const slotList = slots.all();
@@ -946,31 +1481,57 @@ function getOptions(userId) {
         else ordersByFrame.set(key, [row]);
     }
 
+    const lastPeriodStartedToday = periodHasStarted(today, '19:30');
+    const singleNearDefaultDate = lastPeriodStartedToday ? dateFromToday(1) : today;
+    const { hotlinePhone, hotlineEmail } = getHotlineContact();
+
     return {
+        today,
+        singleNearDefaultDate,
+        singleNearMaxDate: dateFromToday(6),
+        multiPlannedMinDate: dateFromToday(7),
+        maxScheduleDate: dateFromToday(28),
+        singleRoomMaxDate: dateFromToday(6),
+        multiRoomMinDate: dateFromToday(7),
+        hotlinePhone,
+        hotlineEmail,
         minAdvanceDays,
         minAllowedDate,
         blockingPendingOrder,
         ...cancelPolicy,
         rooms: roomDetails.all().filter(room => room.active),
         slots: slotList,
+        periods: periodsCatalogList,
         frames: frameOptions.all(today).map(frame => {
             const orders = ordersByFrame.get(`${frame.roomCode}|${frame.date}|${frame.slotCode}`) ?? [];
-            const reserved = orders.some(order => isReservedStatus(order.status));
+            const slotPeriods = periodsBySlotMap.get(frame.slotCode) ?? [];
+            const reservedPeriods = new Set(orders.filter(o => isReservedStatus(o.status)).map(o => o.periodCode));
+            const reserved = slotPeriods.length > 0 && reservedPeriods.size >= slotPeriods.length;
             const pending = orders.some(order => order.status === 'CHO_DUYET' && order.userId !== userId);
             const startTime = slotStartByCode.get(frame.slotCode);
-            const expired = startTime ? slotHasStarted(frame.date, startTime) : false;
+            const expired = startTime ? periodHasStarted(frame.date, startTime) : false;
             const tooSoon = Boolean(minAllowedDate && frame.date < minAllowedDate);
             return { ...frame, reserved, expired, tooSoon, warning: pending ? pendingWarning : null };
         })
     };
 }
 
-function unavailableFrame({ roomCode, date, slotCode }) {
+function unavailableFrame({ roomCode, date, slotCode, periodCode }) {
     if (roomByCode.get(roomCode)?.active !== 1) return 'Phòng không hoạt động.';
 
     const slot = slotByCode.get(slotCode);
     if (!slot) return 'Ca sử dụng không hợp lệ.';
-    if (slotHasStarted(date, slot.startTime)) return 'Ca sử dụng đã bắt đầu.';
+
+    let checkStartTime = slot.startTime;
+    if (periodCode) {
+        const period = periodMapByCode.get(periodCode);
+        if (!period || period.slotCode !== slotCode) {
+            return `Tiết ${periodCode} không thuộc ${slot.name}.`;
+        }
+        checkStartTime = period.startTime;
+    }
+
+    if (periodHasStarted(date, checkStartTime)) return 'Ca sử dụng đã bắt đầu.';
 
     const frame = frameStatus.get(roomCode, date, slotCode);
     if (!frame) return 'Khung phòng, ngày và ca này chưa mở.';
@@ -979,53 +1540,108 @@ function unavailableFrame({ roomCode, date, slotCode }) {
     return null;
 }
 
+function expandRequestedItems(data) {
+    const rawItems = Array.isArray(data.items) && data.items.length
+        ? data.items
+        : [{
+            roomCode: data.roomCode,
+            date: data.date,
+            slotCode: data.slotCode,
+            periodCode: data.periodCode,
+            periodCodes: data.periodCodes
+        }];
+
+    const expanded = [];
+    const uniqueMap = new Map();
+
+    for (const raw of rawItems) {
+        const slot = slotByCode.get(raw.slotCode);
+        if (!slot) return { error: 'Ca sử dụng không hợp lệ.' };
+
+        let targetPeriodCodes;
+        if (Array.isArray(raw.periodCodes) && raw.periodCodes.length) {
+            targetPeriodCodes = raw.periodCodes;
+        } else if (typeof raw.periodCode === 'string' && raw.periodCode.trim()) {
+            targetPeriodCodes = [raw.periodCode.trim()];
+        } else {
+            // Tương thích ngược: không truyền tiết -> bung sang toàn bộ tiết của ca
+            targetPeriodCodes = (periodsBySlotMap.get(raw.slotCode) ?? []).map(p => p.code);
+        }
+
+        for (const rawPeriodCode of targetPeriodCodes) {
+            const pCode = typeof rawPeriodCode === 'string' ? rawPeriodCode.trim().toUpperCase() : '';
+            const period = periodMapByCode.get(pCode);
+            if (!period || period.slotCode !== raw.slotCode) {
+                return { error: `Mã tiết ${rawPeriodCode || '(trống)'} không hợp lệ hoặc không thuộc ${slot.name}.` };
+            }
+            const key = `${raw.roomCode}|${raw.date}|${raw.slotCode}|${period.code}`;
+            if (!uniqueMap.has(key)) {
+                const entry = {
+                    roomCode: raw.roomCode,
+                    date: raw.date,
+                    slotCode: raw.slotCode,
+                    periodCode: period.code,
+                    periodName: period.name,
+                    startTime: period.startTime,
+                    endTime: period.endTime
+                };
+                uniqueMap.set(key, entry);
+                expanded.push(entry);
+            }
+        }
+    }
+
+    return { items: expanded };
+}
+
 function createOrder(userId, data) {
     return transaction(() => {
         const { fullName, phone, email, unit, purpose } = data;
-        const rawItems = Array.isArray(data.items) && data.items.length
-            ? data.items
-            : [{ roomCode: data.roomCode, date: data.date, slotCode: data.slotCode }];
+        const expandedResult = expandRequestedItems(data);
+        if (expandedResult.error) return { status: 400, error: expandedResult.error };
+        const items = expandedResult.items;
 
-        // Loại bỏ khung trùng lặp trong cùng 1 yêu cầu
-        const uniqueMap = new Map();
-        for (const item of rawItems) {
-            const key = `${item.roomCode}|${item.date}|${item.slotCode}`;
-            if (!uniqueMap.has(key)) uniqueMap.set(key, item);
-        }
-        const items = [...uniqueMap.values()];
         if (!items.length) {
-            return { error: 'Vui lòng chọn ít nhất một khung phòng, ngày và ca sử dụng.' };
+            return { status: 400, error: 'Vui lòng chọn ít nhất một khung phòng, ngày và tiết sử dụng.' };
         }
-        if (items.length > 20) {
-            return { error: 'Mỗi đơn chỉ được đăng ký tối đa 20 khung phòng/ca.' };
+        if (items.length > 120) {
+            return { status: 400, error: 'Mỗi đơn chỉ được đăng ký tối đa 120 tiết.' };
         }
 
+        const today = dateFromToday(0);
         const minAdvanceDays = getMinAdvanceDays();
-        const minAllowedDate = minAdvanceDays > 0 ? addWorkingDays(dateFromToday(0), minAdvanceDays) : null;
-        let hasOtherPending = false;
+        const minAllowedDate = minAdvanceDays > 0 ? addWorkingDays(today, minAdvanceDays) : null;
+        const pendingConflictPeriods = [];
+        const distinctRooms = new Set(items.map(item => item.roomCode));
+        const requestedMode = typeof data.bookingMode === 'string' ? data.bookingMode.trim().toUpperCase() : '';
+
+        // Ngăn lách chế độ Nhiều phòng khi chỉ chọn 1 phòng; vẫn cho phép ngoại lệ ngày theo phân tầng 5 bậc
+        if (distinctRooms.size === 1 && requestedMode === 'NHIEU_PHONG') {
+            return { status: 400, error: MSG_MULTI_ROOM_MIN };
+        }
 
         for (const item of items) {
             const error = unavailableFrame(item);
             if (error) {
-                return { error: items.length > 1 ? `${item.roomCode} (${item.date}, ${item.slotCode}): ${error}` : error };
+                return { error: items.length > 1 && distinctRooms.size > 1 ? `${item.roomCode} (${item.date}, ${item.periodName}): ${error}` : error };
             }
             if (minAllowedDate && item.date < minAllowedDate) {
                 return {
                     error: `Yêu cầu đăng ký phòng trực tuyến phải gửi trước ít nhất ${minAdvanceDays} ngày làm việc. Trường hợp phát sinh gấp, vui lòng liên hệ trực tiếp Phòng KHĐT-KT qua điện thoại hoặc email.`
                 };
             }
-            const orders = activeOrders.all(item.roomCode, item.date, item.slotCode);
+            const orders = activeOrdersByPeriod.all(item.roomCode, item.date, item.slotCode, item.periodCode);
             if (orders.some(order => isReservedStatus(order.status))) {
                 return {
-                    error: items.length > 1
-                        ? `Khung ${item.roomCode} (${item.date}, ${item.slotCode}) đã có đơn được duyệt.`
-                        : 'Khung này đã có đơn được duyệt.'
+                    error: `Khung ${item.roomCode} (${item.date.split('-').reverse().join('/')}, ${item.periodName}) đã có đơn được duyệt.`
                 };
             }
             if (orders.some(order => order.userId === userId)) {
                 return { error: 'Bạn đã có đơn chờ duyệt cho cùng phòng, ngày và ca.' };
             }
-            if (orders.length > 0) hasOtherPending = true;
+            if (orders.length > 0) {
+                pendingConflictPeriods.push(`${item.roomCode} (${item.periodName})`);
+            }
         }
 
         // Cơ chế chống spam 1: mỗi tài khoản chỉ được có tối đa 1 đơn đang chờ xử lý (CHO_DUYET hoặc YEU_CAU_HUY)
@@ -1034,7 +1650,7 @@ function createOrder(userId, data) {
             const pendingLabel = existingPending.status === 'YEU_CAU_HUY' ? 'Chờ duyệt hủy' : 'Chờ duyệt';
             return {
                 status: 409,
-                error: `Bạn đang có đơn ${existingPending.code} ở trạng thái ${pendingLabel}. Vui lòng chờ cán bộ xét duyệt (Đã duyệt hoặc Từ chối) trước khi đăng ký lượt tiếp theo để tránh spam.`
+                error: `Bạn đang có đơn ${existingPending.code} ở trạng thái ${pendingLabel}. Vui lòng chờ cán bộ xét duyệt (Đã duyệt hoặc Từ chối) trước khi đăng ký lượt tiếp theo.`
             };
         }
 
@@ -1044,22 +1660,35 @@ function createOrder(userId, data) {
             return {
                 status: 429,
                 cooldown_remaining_seconds: cancelPolicy.cooldown_remaining_seconds,
-                error: `Bạn vừa tự hủy một đơn đăng ký. Vui lòng đợi ${cancelPolicy.cooldown_remaining_seconds} giây nữa trước khi gửi yêu cầu đăng ký mới để tránh spam.`
+                error: `Bạn vừa tự hủy một đơn đăng ký. Vui lòng đợi ${cancelPolicy.cooldown_remaining_seconds} giây nữa trước khi gửi yêu cầu đăng ký mới.`
             };
         }
 
         const nextSeq = Math.max(101, (maxOrderSeq.get()?.maxSeq ?? 100) + 1);
         const code = `DK${String(nextSeq).padStart(6, '0')}`;
-        const registrationType = items.length > 1 ? 'NHIEU_PHONG' : 'MOT_PHONG';
+        const registrationType = distinctRooms.size > 1 ? 'NHIEU_PHONG' : 'MOT_PHONG';
         const normalizedEmail = email.trim().toLowerCase();
         addOrder.run(code, userId, registrationType, fullName, phone, normalizedEmail, unit, purpose, new Date().toISOString());
         for (const item of items) {
-            addDetail.run(code, item.roomCode, item.date, item.slotCode);
+            addDetail.run(code, item.roomCode, item.date, item.slotCode, item.periodCode);
         }
         const order = queueReviewResult(orderForUser.get(userId, code), 'CHO_DUYET');
+        const warning = pendingConflictPeriods.length > 0
+            ? `${pendingWarning} (Trùng chờ duyệt: ${pendingConflictPeriods.slice(0, 6).join(', ')}${pendingConflictPeriods.length > 6 ? '…' : ''})`
+            : null;
         return {
             order,
-            warning: hasOtherPending ? pendingWarning : null
+            warning,
+            priorityTier: order.priorityTier,
+            priorityKey: order.priorityKey,
+            priorityLabel: order.priorityLabel,
+            priorityReason: order.priorityReason,
+            priorityWarning: order.priorityWarning,
+            isHighPriority: order.isHighPriority,
+            isRushMultiRoom: order.isRushMultiRoom,
+            isFarSingleRoom: order.isFarSingleRoom,
+            leadDaysMin: order.leadDaysMin,
+            leadDaysMax: order.leadDaysMax
         };
     });
 }
@@ -1133,7 +1762,9 @@ function getReview(code) {
     for (const item of items) {
         const frame = frameStatus.get(item.roomCode, item.date, item.slotCode);
         if (!firstFrame) firstFrame = frame;
-        const orders = activeOrders.all(item.roomCode, item.date, item.slotCode);
+        const orders = item.periodCode
+            ? activeOrdersByPeriod.all(item.roomCode, item.date, item.slotCode, item.periodCode)
+            : activeOrders.all(item.roomCode, item.date, item.slotCode);
         const approved = orders.find(o => isReservedStatus(o.status) && o.code !== order.code) ?? null;
         if (orders.some(o => o.status === 'CHO_DUYET')) hasPending = true;
         if (!approvedHit && approved) approvedHit = approved;
@@ -1141,9 +1772,9 @@ function getReview(code) {
         if (!blockReason && order.status === 'CHO_DUYET') {
             const unavail = unavailableFrame(item);
             if (unavail) {
-                blockReason = items.length > 1 ? `${item.roomCode} (${item.date}, ${item.slotCode}): ${unavail}` : unavail;
+                blockReason = items.length > 1 ? `${item.roomCode} (${item.date}, ${item.periodName || item.slotCode}): ${unavail}` : unavail;
             } else if (approved) {
-                blockReason = `Khung ${item.roomCode} (${item.date}, ${item.slotCode}) đã có đơn được duyệt (${approved.code}).`;
+                blockReason = `Khung ${item.roomCode} (${item.date}, ${item.periodName || item.slotCode}) đã có đơn được duyệt (${approved.code}).`;
             }
         }
     }
@@ -1161,15 +1792,45 @@ function getReview(code) {
         displayStatus = 'Có yêu cầu chờ duyệt';
     }
 
+    const overlapRows = order.status === 'CHO_DUYET'
+        ? overlappingPendingPeriodRowsStmt.all(code, code)
+        : [];
+    const overlapByCode = new Map();
+    for (const row of overlapRows) {
+        const bySlot = overlapByCode.get(row.code) ?? new Map();
+        const slotKey = `${row.roomCode}|${row.date}|${row.slotCode}|${row.slotName}`;
+        const pList = bySlot.get(slotKey) ?? [];
+        pList.push(row.periodCode);
+        bySlot.set(slotKey, pList);
+        overlapByCode.set(row.code, bySlot);
+    }
+
     const conflictCodes = order.status === 'CHO_DUYET'
         ? overlappingPendingCodesStmt.all(code, code).map(r => r.code)
         : [];
-    const conflicts = conflictCodes.map(c => orderByCode.get(c)).filter(Boolean);
+    const conflicts = conflictCodes.map(c => {
+        const conflictOrder = orderByCode.get(c);
+        if (!conflictOrder) return null;
+        const bySlot = overlapByCode.get(c);
+        const parts = [];
+        if (bySlot) {
+            for (const [slotKey, pCodes] of bySlot.entries()) {
+                const [roomCode, , slotCode, slotName] = slotKey.split('|');
+                const sum = summarizeSlotPeriods(slotCode, pCodes);
+                parts.push(`${roomCode} • ${slotName} • ${sum.label}`);
+            }
+        }
+        return {
+            ...conflictOrder,
+            ...classifyOrderPriority(conflictOrder),
+            overlapSummary: parts.join('; ')
+        };
+    }).filter(Boolean).sort(comparePriorityThenFifo);
 
     const canProcessCancel = order.status === 'YEU_CAU_HUY' && !orderHasAnyStartedSlot(order);
 
     return {
-        order,
+        order: { ...order, ...classifyOrderPriority(order) },
         conflicts,
         frameCheck: {
             baseStatus: firstFrame?.status ?? null,
@@ -1195,9 +1856,17 @@ function formatOrderEmail(order, eventType = order.status) {
         DA_HUY: 'Đã hủy'
     };
     const label = labels[eventType] ?? eventType;
-    const items = order.items?.length
-        ? order.items
-        : [{ roomCode: order.roomCode, date: order.date, slotName: order.slotName, startTime: order.startTime, endTime: order.endTime }];
+    const grouped = order.groupedItems?.length
+        ? order.groupedItems
+        : [{
+            roomCode: order.roomCode,
+            date: order.date,
+            slotCode: order.slotCode,
+            slotName: order.slotName,
+            startTime: order.startTime,
+            endTime: order.endTime,
+            periodLabel: order.periodLabel || `${order.startTime}–${order.endTime}`
+        }];
 
     let subject = `${label} đơn ${order.code}`;
     let heading = 'Kết quả xét duyệt yêu cầu sử dụng phòng';
@@ -1227,28 +1896,38 @@ function formatOrderEmail(order, eventType = order.status) {
         }
     }
 
+    const regTypeText = order.registrationType === 'NHIEU_PHONG'
+        ? `Nhiều phòng (${grouped.length} khung)`
+        : 'Một phòng';
     const lines = [
         heading,
         '',
         `Mã đơn: ${order.code}`,
-        `Loại đăng ký: ${items.length > 1 ? `Nhiều phòng / nhiều ca (${items.length} khung)` : 'Một phòng'}`
+        `Loại đăng ký: ${regTypeText}`
     ];
 
-    if (items.length === 1) {
-        const item = items[0];
+    if (grouped.length === 1) {
+        const g = grouped[0];
+        const formattedDate = g.date.split('-').reverse().join('/');
         lines.push(
-            `Phòng: ${item.roomCode}`,
-            `Ngày sử dụng: ${item.date.split('-').reverse().join('/')}`,
-            `Ca sử dụng: ${item.slotName} (${item.startTime}–${item.endTime})`
+            `Phòng: ${g.roomCode}`,
+            `Ngày sử dụng: ${formattedDate}`,
+            `Ca & Tiết sử dụng: ${g.slotName} • ${g.periodLabel}`
         );
     } else {
         lines.push('Danh sách khung phòng đăng ký:');
-        for (const [idx, item] of items.entries()) {
-            lines.push(`  ${idx + 1}. ${item.roomCode} · ${item.date.split('-').reverse().join('/')} · ${item.slotName} (${item.startTime}–${item.endTime})`);
+        for (const [idx, g] of grouped.entries()) {
+            lines.push(`  ${idx + 1}. ${g.roomCode} • ${g.date.split('-').reverse().join('/')} • ${g.slotName} • ${g.periodLabel}`);
         }
     }
 
     lines.push(`Trạng thái: ${label}`);
+    if (eventType === 'CHO_DUYET' && order.priorityLabel) {
+        lines.push(`Mức ưu tiên: ${order.priorityLabel}`);
+        if (order.priorityWarning) {
+            lines.push(`Lưu ý ưu tiên: ${order.priorityWarning}`);
+        }
+    }
     if (extraNote) {
         lines.push('', extraNote);
     }
@@ -1345,24 +2024,45 @@ function reviewOrder(staffId, code, decision, reason) {
             return { order: queueReviewResult(orderByCode.get(code), 'TU_CHOI'), rejectedConflicts: 0 };
         }
 
-        const items = order.items?.length ? order.items : [{ roomCode: order.roomCode, date: order.date, slotCode: order.slotCode, slotName: order.slotName }];
+        const items = order.items?.length ? order.items : [{ roomCode: order.roomCode, date: order.date, slotCode: order.slotCode, slotName: order.slotName, periodCode: order.periodCodes?.[0] }];
         for (const item of items) {
             const error = unavailableFrame(item);
             if (error) return { status: 409, error };
-            if (activeOrders.all(item.roomCode, item.date, item.slotCode).some(o => isReservedStatus(o.status))) {
-                return { status: 409, error: 'Khung này đã có đơn được duyệt.' };
+            const existingOnPeriod = item.periodCode
+                ? activeOrdersByPeriod.all(item.roomCode, item.date, item.slotCode, item.periodCode)
+                : activeOrders.all(item.roomCode, item.date, item.slotCode);
+            if (existingOnPeriod.some(o => isReservedStatus(o.status))) {
+                return { status: 409, error: `Khung ${item.roomCode} (${item.periodName || item.slotName}) đã có đơn được duyệt.` };
             }
         }
 
         const updated = setReview.run('DA_DUYET', staffId, now, null, code);
         if (!updated.changes) return { status: 409, error: 'Đơn này đã được cán bộ khác xử lý.' };
 
+        // Chỉ tự động từ chối các đơn CHO_DUYET khác có ÍT NHẤT 1 TIẾT giao với đơn vừa duyệt
+        const overlapRows = overlappingPendingPeriodRowsStmt.all(code, code);
+        const overlapsByOrder = new Map();
+        for (const row of overlapRows) {
+            const bySlot = overlapsByOrder.get(row.code) ?? new Map();
+            const slotKey = `${row.roomCode}|${row.date}|${row.slotCode}|${row.slotName}`;
+            const pCodes = bySlot.get(slotKey) ?? [];
+            pCodes.push(row.periodCode);
+            bySlot.set(slotKey, pCodes);
+            overlapsByOrder.set(row.code, bySlot);
+        }
+
         const rejectedCodes = new Set();
-        for (const item of items) {
-            const formattedDate = item.date.split('-').reverse().join('/');
-            const reasonForConflicts = `Từ chối tự động do trùng lịch phòng ${item.roomCode}, ngày ${formattedDate}, ${item.slotName} (${item.slotCode}) với đơn ${code} đã được duyệt.`;
-            const rejected = rejectConflicts.all(now, reasonForConflicts, code, code, item.roomCode, item.date, item.slotCode);
-            for (const conflict of rejected) rejectedCodes.add(conflict.code);
+        for (const [conflictCode, bySlot] of overlapsByOrder.entries()) {
+            const segments = [];
+            for (const [slotKey, pCodes] of bySlot.entries()) {
+                const [roomCode, useDate, slotCode, slotName] = slotKey.split('|');
+                const formattedDate = useDate.split('-').reverse().join('/');
+                const sum = summarizeSlotPeriods(slotCode, pCodes);
+                segments.push(`${roomCode} ngày ${formattedDate} • ${slotName} (${slotCode}) • ${sum.label}`);
+            }
+            const reasonForConflict = `Từ chối tự động do trùng khung ${segments.join('; ')} đã được cấp cho đơn ${code}.`;
+            const changed = rejectSingleConflictStmt.run(now, reasonForConflict, code, conflictCode);
+            if (changed.changes > 0) rejectedCodes.add(conflictCode);
         }
 
         const approvedOrder = queueReviewResult(orderByCode.get(code), 'DA_DUYET');
@@ -1509,9 +2209,14 @@ module.exports = {
     roomDetails, getOptions, createOrder, ordersForUser, orderForUser, cancelOrder,
     requestCancelApprovedOrder, getCancelPolicyStatus, _shiftCancelledAtForTest,
     listReviewQueue, getReview, reviewOrder, cancelApprovedOrder, getStaffRoomSchedule,
-    slots, slotByCode, scheduleFrames, importSchedule,
+    slots, slotByCode, periods, periodByCode, periodsBySlotMap, summarizeSlotPeriods,
+    periodHasStarted, getDailyPeriodOrders, computeSlotPeriodSummary,
+    scheduleFrames, importSchedule,
     listBookingRecords, getBookingRecord, claimReviewEmail, settleReviewEmail, retryFailedReviewEmails,
     formatOrderEmail, getMinAdvanceDays, addWorkingDays,
     getUserByUsername, authenticateUser, registerUser, resetUserPassword,
-    seedAllBuildingsSchedule, dateFromToday, getRoomsWithBuildings
+    seedAllBuildingsSchedule, dateFromToday, toVietnamDateString, diffDaysVN, diffDaysFromToday,
+    getRoomsWithBuildings, getHotlineContact, getMultiRushWarning,
+    computeOrderPriority, classifyOrderPriority,
+    MSG_SINGLE_FAR_WARNING, MSG_SINGLE_ROOM_ONLY, MSG_MULTI_ROOM_MIN
 };

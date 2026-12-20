@@ -82,9 +82,22 @@ let detailAbortController;
 
 const displayDate = date => date.split('-').reverse().join('/');
 const displaySlot = (name, start, end) => `${name} (${start}–${end})`;
-const getOrderItems = order => Array.isArray(order.items) && order.items.length
-    ? order.items
-    : [{ roomCode: order.roomCode, date: order.date, slotCode: order.slotCode, slotName: order.slotName, startTime: order.startTime, endTime: order.endTime }];
+const displayGroupedSlot = item => item.periodLabel
+    ? `${item.slotName} • ${item.periodLabel}`
+    : displaySlot(item.slotName, item.startTime, item.endTime);
+const getOrderItems = order => {
+    if (Array.isArray(order.groupedItems) && order.groupedItems.length) return order.groupedItems;
+    if (Array.isArray(order.items) && order.items.length) return order.items;
+    return [{
+        roomCode: order.roomCode,
+        date: order.date,
+        slotCode: order.slotCode,
+        slotName: order.slotName,
+        startTime: order.startTime,
+        endTime: order.endTime,
+        periodLabel: order.periodLabel || ''
+    }];
+};
 
 function showLogin() {
     const next = location.hash === '#my-requests' ? '?next=orders' : '';
@@ -200,16 +213,18 @@ function renderOrderDetail(order) {
     const frameRows = items.length > 1
         ? [
             ['Số khung phòng / ca', `${items.length} khung`],
-            ['Danh sách khung đăng ký', items.map((item, idx) => `${idx + 1}. ${item.roomCode} · ${displayDate(item.date)} · ${displaySlot(item.slotName, item.startTime, item.endTime)}`).join('\n')]
+            ['Danh sách khung đăng ký', items.map((item, idx) => `${idx + 1}. ${item.roomCode} · ${displayDate(item.date)} · ${displayGroupedSlot(item)}`).join('\n')]
         ]
         : [
             ['Phòng', items[0].roomCode],
             ['Ngày sử dụng', displayDate(items[0].date)],
-            ['Ca sử dụng', displaySlot(items[0].slotName, items[0].startTime, items[0].endTime)]
+            ['Ca & Tiết sử dụng', displayGroupedSlot(items[0])]
         ];
     const rows = [
         ['Mã đơn', order.code],
         ['Loại đăng ký', registrationTypeLabels[order.registrationType] ?? order.registrationType ?? 'Một phòng'],
+        ['Mức ưu tiên', order.priorityLabel ?? 'Ưu tiên thường'],
+        ...(order.priorityWarning ? [['Lưu ý ưu tiên', order.priorityWarning]] : []),
         ['Trạng thái', orderLabels[order.status] ?? order.status],
         ['Họ tên', order.fullName],
         ['Số điện thoại', order.phone],
@@ -350,6 +365,12 @@ function renderFilteredHistory() {
             multiTag.textContent = `Nhiều phòng (${items.length} khung)`;
             codeCell.append(multiTag);
         }
+        if (order.priorityLabel) {
+            const prioTag = document.createElement('div');
+            prioTag.className = `priority-badge priority-tier-${order.priorityTier || 3} priority-compact`;
+            prioTag.textContent = order.priorityLabel;
+            codeCell.append(prioTag);
+        }
 
         const roomCell = row.insertCell();
         const dateCell = row.insertCell();
@@ -357,7 +378,7 @@ function renderFilteredHistory() {
         if (items.length === 1) {
             roomCell.textContent = items[0].roomCode;
             dateCell.textContent = displayDate(items[0].date);
-            slotCell.textContent = displaySlot(items[0].slotName, items[0].startTime, items[0].endTime);
+            slotCell.textContent = displayGroupedSlot(items[0]);
         } else {
             for (const item of items) {
                 const rLine = document.createElement('div');
@@ -372,7 +393,7 @@ function renderFilteredHistory() {
 
                 const sLine = document.createElement('div');
                 sLine.className = 'multi-cell-line';
-                sLine.textContent = displaySlot(item.slotName, item.startTime, item.endTime);
+                sLine.textContent = displayGroupedSlot(item);
                 slotCell.append(sLine);
             }
         }
@@ -793,23 +814,12 @@ if (ordersSearchInput) {
 captchaRefresh.addEventListener('click', loadCaptcha);
 orderDetailClose.addEventListener('click', closeOrderDetail);
 
-document.getElementById('booking-logout').addEventListener('click', async () => {
-    try {
-        await api('/api/session', { method: 'DELETE' });
-        try { sessionStorage.removeItem('et3260_nav_session'); } catch {}
-        location.assign('/login.html');
-    } catch {
-        submissionStatus.textContent = 'Không đăng xuất được. Vui lòng thử lại.';
-    }
-});
-
 async function initialize() {
     try {
         const profile = await api('/api/session');
         currentProfile = profile;
         const [bookingOptions, orders] = await Promise.all([api('/api/booking-options'), api('/api/bookings')]);
         options = bookingOptions;
-        document.getElementById('booking-user').textContent = `Đang dùng tài khoản ${profile.username}`;
         if (profile.fullName && !form.elements.fullName.value) form.elements.fullName.value = profile.fullName;
         if (profile.phone && !form.elements.phone.value) form.elements.phone.value = profile.phone;
         if (profile.email && !form.elements.email.value) form.elements.email.value = profile.email;

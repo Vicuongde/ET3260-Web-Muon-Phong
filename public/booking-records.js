@@ -39,10 +39,22 @@ let currentRecordCode = null;
 
 const formatDate = value => value.split('-').reverse().join('/');
 const formatTime = value => vietnamTime.format(new Date(value));
-const formatSlot = entry => `${entry.slotName} (${entry.startTime}–${entry.endTime})`;
-const getRecordItems = record => Array.isArray(record.items) && record.items.length
-    ? record.items
-    : [{ roomCode: record.roomCode, date: record.date, slotCode: record.slotCode, slotName: record.slotName, startTime: record.startTime, endTime: record.endTime }];
+const formatSlot = entry => entry.periodLabel
+    ? `${entry.slotName} • ${entry.periodLabel}`
+    : `${entry.slotName} (${entry.startTime}–${entry.endTime})`;
+const getRecordItems = record => {
+    if (Array.isArray(record.groupedItems) && record.groupedItems.length) return record.groupedItems;
+    if (Array.isArray(record.items) && record.items.length) return record.items;
+    return [{
+        roomCode: record.roomCode,
+        date: record.date,
+        slotCode: record.slotCode,
+        slotName: record.slotName,
+        startTime: record.startTime,
+        endTime: record.endTime,
+        periodLabel: record.periodLabel || ''
+    }];
+};
 
 async function request(path, options) {
     const response = await fetch('/api/booking-records' + path, options);
@@ -71,6 +83,12 @@ function renderRows(records) {
             multiTag.className = 'multi-order-tag';
             multiTag.textContent = `Nhiều phòng (${items.length} khung)`;
             codeCell.append(multiTag);
+        }
+        if (record.priorityLabel) {
+            const prioTag = document.createElement('div');
+            prioTag.className = `priority-badge priority-tier-${record.priorityTier || 3} priority-compact`;
+            prioTag.textContent = record.priorityLabel;
+            codeCell.append(prioTag);
         }
 
         row.insertCell().textContent = record.fullName;
@@ -123,6 +141,8 @@ function renderDetail(record) {
     const values = [
         ['Mã đơn', record.code],
         ['Loại đăng ký', registrationTypeLabels[record.registrationType] ?? record.registrationType ?? 'Một phòng'],
+        ['Mức ưu tiên', record.priorityLabel ?? 'Ưu tiên thường'],
+        ...(record.priorityWarning ? [['Lưu ý ưu tiên', record.priorityWarning]] : []),
         ['Người đăng ký', `${record.fullName} (${record.username})`],
         ['Điện thoại', record.phone], ['Email', record.email], ['Đơn vị hoặc lớp', record.unit],
         ['Mục đích', record.purpose], ...frameRows, ['Thời điểm gửi', formatTime(record.submittedAt)], ['Trạng thái', statuses[record.status] ?? record.status]
