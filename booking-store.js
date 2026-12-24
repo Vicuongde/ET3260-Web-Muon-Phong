@@ -3,6 +3,7 @@ const { mkdirSync } = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const catalog = require('./hust-room-catalog.json');
+const { canonicalizeEmail } = require('./email-verification');
 
 const databasePath = process.env.BOOKING_DB_PATH || path.join(__dirname, 'data', 'room-bookings.sqlite');
 if (databasePath !== ':memory:') {
@@ -61,6 +62,23 @@ const emailOutboxSchema = `(
     UNIQUE (order_code, result)
 ) STRICT`;
 
+const emailVerificationCodeSchema = `(
+    id TEXT PRIMARY KEY,
+    email TEXT NOT NULL,
+    purpose TEXT NOT NULL CHECK (purpose IN ('REGISTER', 'RESET_PASSWORD')),
+    code_hash TEXT NOT NULL,
+    code_salt TEXT NOT NULL,
+    payload_json TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    max_attempts INTEGER NOT NULL DEFAULT 5 CHECK (max_attempts > 0),
+    expires_at TEXT NOT NULL,
+    resend_available_at TEXT NOT NULL,
+    resend_count INTEGER NOT NULL DEFAULT 0 CHECK (resend_count >= 0 AND resend_count <= 3),
+    consumed_at TEXT,
+    created_at TEXT NOT NULL,
+    request_ip TEXT
+) STRICT`;
+
 db.exec(`
     PRAGMA foreign_keys = ON;
     PRAGMA busy_timeout = 3000;
@@ -73,7 +91,11 @@ db.exec(`
         email TEXT NOT NULL,
         phone TEXT,
         unit TEXT,
-        created_at TEXT NOT NULL
+        created_at TEXT NOT NULL,
+        email_verified INTEGER NOT NULL DEFAULT 0 CHECK (email_verified IN (0, 1)),
+        email_verified_at TEXT,
+        canonical_email TEXT,
+        google_sub TEXT
     ) STRICT;
     CREATE TABLE IF NOT EXISTS PHONG (
         code TEXT PRIMARY KEY,
@@ -296,6 +318,114 @@ try {
     db.exec('PRAGMA foreign_keys = ON');
 }
 
+function migrateUserAndVerificationSchema(targetDb, nowIso = new Date().toISOString()) {
+    const userCols = targetDb.prepare('PRAGMA table_info(NGUOI_DUNG)').all();
+    const hadEmailVerified = userCols.some(col => col.name === 'email_verified');
+    const hadEmailVerifiedAt = userCols.some(col => col.name === 'email_verified_at');
+    const hadCanonicalEmail = userCols.some(col => col.name === 'canonical_email');
+    const hadGoogleSub = userCols.some(col => col.name === 'google_sub');
+
+    if (!hadEmailVerified) {
+        targetDb.exec('ALTER TABLE NGUOI_DUNG ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0 CHECK (email_verified IN (0, 1))');
+    }
+    if (!hadEmailVerifiedAt) {
+        targetDb.exec('ALTER TABLE NGUOI_DUNG ADD COLUMN email_verified_at TEXT');
+    }
+    if (!hadCanonicalEmail) {
+        targetDb.exec('ALTER TABLE NGUOI_DUNG ADD COLUMN canonical_email TEXT');
+    }
+    if (!hadGoogleSub) {
+        targetDb.exec('ALTER TABLE NGUOI_DUNG ADD COLUMN google_sub TEXT');
+    }
+
+    // Chỉ backfill email_verified = 1 ĐÚNG 1 LẦN khi nâng cấp từ DB cũ chưa có cột email_verified.
+    let backfilledUsers = 0;
+    if (!hadEmailVerified) {
+        backfilledUsers = targetDb.prepare(`
+            UPDATE NGUOI_DUNG
+            SET email_verified = 1,
+                email_verified_at = COALESCE(email_verified_at, created_at, ?)
+            WHERE email_verified = 0
+        `).run(nowIso).changes;
+    }
+
+    // Backfill canonical_email cho các dòng đang trống
+    const missingCanonicalRows = targetDb.prepare(`
+        SELECT username, email FROM NGUOI_DUNG WHERE canonical_email IS NULL OR TRIM(canonical_email) = ''
+    `).all();
+    if (missingCanonicalRows.length > 0) {
+        const setCanonical = targetDb.prepare('UPDATE NGUOI_DUNG SET canonical_email = ? WHERE username = ?');
+        for (const row of missingCanonicalRows) {
+            setCanonical.run(canonicalizeEmail(row.email), row.username);
+        }
+    }
+
+    const duplicateEmails = targetDb.prepare(`
+        SELECT LOWER(TRIM(email)) AS normalized_email,
+            GROUP_CONCAT(username, ', ') AS usernames,
+            COUNT(*) AS cnt
+        FROM NGUOI_DUNG
+        GROUP BY LOWER(TRIM(email))
+        HAVING cnt > 1
+    `).all();
+
+    let emailUniqueIndexCreated = false;
+    if (duplicateEmails.length === 0) {
+        targetDb.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_nguoi_dung_email_unique ON NGUOI_DUNG(LOWER(TRIM(email)))');
+        emailUniqueIndexCreated = true;
+    } else {
+        const detail = duplicateEmails.map(row => `${row.normalized_email} (${row.usernames})`).join('; ');
+        console.warn(`[booking-store] Phát hiện ${duplicateEmails.length} nhóm email trùng trong NGUOI_DUNG, tạm bỏ qua tạo UNIQUE INDEX: ${detail}`);
+        targetDb.exec('CREATE INDEX IF NOT EXISTS idx_nguoi_dung_email_lookup ON NGUOI_DUNG(LOWER(TRIM(email)))');
+    }
+
+    const duplicateCanonicalEmails = targetDb.prepare(`
+        SELECT canonical_email,
+            GROUP_CONCAT(username, ', ') AS usernames,
+            COUNT(*) AS cnt
+        FROM NGUOI_DUNG
+        WHERE canonical_email IS NOT NULL
+        GROUP BY canonical_email
+        HAVING cnt > 1
+    `).all();
+
+    let canonicalUniqueIndexCreated = false;
+    if (duplicateCanonicalEmails.length === 0) {
+        targetDb.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_nguoi_dung_canonical_email_unique ON NGUOI_DUNG(canonical_email) WHERE canonical_email IS NOT NULL');
+        canonicalUniqueIndexCreated = true;
+    } else {
+        const detail = duplicateCanonicalEmails.map(row => `${row.canonical_email} (${row.usernames})`).join('; ');
+        console.warn(`[booking-store] Phát hiện ${duplicateCanonicalEmails.length} nhóm canonical_email trùng trong NGUOI_DUNG, tạm bỏ qua tạo UNIQUE INDEX: ${detail}`);
+        targetDb.exec('CREATE INDEX IF NOT EXISTS idx_nguoi_dung_canonical_email_lookup ON NGUOI_DUNG(canonical_email)');
+    }
+
+    targetDb.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_nguoi_dung_google_sub_unique ON NGUOI_DUNG(google_sub) WHERE google_sub IS NOT NULL');
+
+    targetDb.exec(`
+        CREATE TABLE IF NOT EXISTS EMAIL_VERIFICATION_CODES ${emailVerificationCodeSchema};
+        CREATE INDEX IF NOT EXISTS idx_email_verif_lookup ON EMAIL_VERIFICATION_CODES(email, purpose, consumed_at, expires_at);
+        CREATE INDEX IF NOT EXISTS idx_email_verif_ip_created ON EMAIL_VERIFICATION_CODES(request_ip, created_at);
+    `);
+
+    if (targetDb.prepare('PRAGMA foreign_key_check').get()) {
+        throw new Error('Lỗi kiểm tra khóa ngoại sau khi nâng cấp schema xác thực email.');
+    }
+
+    return {
+        addedEmailVerified: !hadEmailVerified,
+        addedEmailVerifiedAt: !hadEmailVerifiedAt,
+        addedCanonicalEmail: !hadCanonicalEmail,
+        addedGoogleSub: !hadGoogleSub,
+        backfilledUsers,
+        duplicateEmails,
+        emailUniqueIndexCreated,
+        duplicateCanonicalEmails,
+        canonicalUniqueIndexCreated
+    };
+}
+
+const userSchemaMigrationResult = transaction(() => migrateUserAndVerificationSchema(db));
+
 function hashPassword(password, saltHex = randomBytes(16).toString('hex')) {
     const derived = scryptSync(password, Buffer.from(saltHex, 'hex'), 64).toString('hex');
     return { passwordHash: derived, passwordSalt: saltHex };
@@ -315,8 +445,8 @@ transaction(() => {
 
     const addUser = db.prepare(`
         INSERT OR IGNORE INTO NGUOI_DUNG
-            (username, password_hash, password_salt, role, full_name, email, phone, unit, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (username, password_hash, password_salt, role, full_name, email, phone, unit, created_at, email_verified, email_verified_at, canonical_email)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
     `);
     const seededAt = new Date().toISOString();
     const demoUsersSeed = [
@@ -327,7 +457,8 @@ transaction(() => {
     ];
     for (const [username, plainPassword, role, fullName, email, phone, unit] of demoUsersSeed) {
         const { passwordHash, passwordSalt } = hashPassword(plainPassword);
-        addUser.run(username, passwordHash, passwordSalt, role, fullName, email, phone, unit, seededAt);
+        const normEmail = email.trim().toLowerCase();
+        addUser.run(username, passwordHash, passwordSalt, role, fullName, normEmail, phone, unit, seededAt, seededAt, canonicalizeEmail(normEmail));
     }
 
     const addRoom = db.prepare('INSERT OR IGNORE INTO PHONG VALUES (?, ?, ?, ?, ?)');
@@ -1594,9 +1725,29 @@ function expandRequestedItems(data) {
     return { items: expanded };
 }
 
+const MSG_EMAIL_NOT_VERIFIED = 'Tài khoản của bạn chưa xác thực email. Vui lòng hoàn tất xác thực email trước khi đăng ký mượn phòng.';
+const verifiedEmailPattern = /^[^\s@<>,;:"()[\]\\]+@[^\s@<>,;:"()[\]\\]+\.[^\s@<>,;:"()[\]\\]+$/u;
+const userAccountForOrderStmt = db.prepare(`
+    SELECT username, role, email, email_verified AS emailVerified
+    FROM NGUOI_DUNG
+    WHERE username = ?
+`);
+
 function createOrder(userId, data) {
     return transaction(() => {
-        const { fullName, phone, email, unit, purpose } = data;
+        const account = userAccountForOrderStmt.get(userId);
+        if (!account) {
+            return { status: 401, error: 'Tài khoản không tồn tại hoặc phiên đăng nhập đã hết hạn.' };
+        }
+        if (Number(account.emailVerified) !== 1) {
+            return { status: 403, errorCode: 'EMAIL_NOT_VERIFIED', error: MSG_EMAIL_NOT_VERIFIED };
+        }
+        const verifiedEmail = typeof account.email === 'string' ? account.email.trim().toLowerCase() : '';
+        if (!verifiedEmail || !verifiedEmailPattern.test(verifiedEmail)) {
+            return { status: 400, error: 'Email gắn với tài khoản không hợp lệ. Vui lòng cập nhật hoặc liên hệ Phòng KHĐT-KT.' };
+        }
+
+        const { fullName, phone, unit, purpose } = data;
         const expandedResult = expandRequestedItems(data);
         if (expandedResult.error) return { status: 400, error: expandedResult.error };
         const items = expandedResult.items;
@@ -1667,7 +1818,8 @@ function createOrder(userId, data) {
         const nextSeq = Math.max(101, (maxOrderSeq.get()?.maxSeq ?? 100) + 1);
         const code = `DK${String(nextSeq).padStart(6, '0')}`;
         const registrationType = distinctRooms.size > 1 ? 'NHIEU_PHONG' : 'MOT_PHONG';
-        const normalizedEmail = email.trim().toLowerCase();
+        // Ép email liên hệ luôn bằng email đã xác thực trong NGUOI_DUNG, bỏ qua mọi giá trị client gửi lên
+        const normalizedEmail = verifiedEmail;
         addOrder.run(code, userId, registrationType, fullName, phone, normalizedEmail, unit, purpose, new Date().toISOString());
         for (const item of items) {
             addDetail.run(code, item.roomCode, item.date, item.slotCode, item.periodCode);
@@ -2105,21 +2257,56 @@ function cancelApprovedOrder(staffId, code, reason) {
     });
 }
 
+const MSG_DUPLICATE_EMAIL = 'Email này đã được sử dụng cho một tài khoản khác. Vui lòng dùng địa chỉ email khác hoặc đăng nhập.';
+const MSG_DUPLICATE_CANONICAL_EMAIL = 'Địa chỉ email này (hoặc bí danh dấu chấm/dấu + cùng hộp thư) đã được sử dụng cho một tài khoản khác.';
+
 const userAuthStmt = db.prepare(`
     SELECT username, password_hash AS passwordHash, password_salt AS passwordSalt,
-        role, full_name AS fullName, email, phone, unit
+        role, full_name AS fullName, email, phone, unit,
+        email_verified AS emailVerified, email_verified_at AS emailVerifiedAt,
+        canonical_email AS canonicalEmail, google_sub AS googleSub
     FROM NGUOI_DUNG
     WHERE username = ?
 `);
 const userProfileStmt = db.prepare(`
-    SELECT username, role, full_name AS fullName, email, phone, unit
+    SELECT username, role, full_name AS fullName, email, phone, unit,
+        email_verified AS emailVerified, email_verified_at AS emailVerifiedAt,
+        canonical_email AS canonicalEmail, google_sub AS googleSub
     FROM NGUOI_DUNG
+    WHERE username = ?
+`);
+const userByEmailStmt = db.prepare(`
+    SELECT username FROM NGUOI_DUNG WHERE LOWER(TRIM(email)) = ?
+`);
+const userByCanonicalEmailStmt = db.prepare(`
+    SELECT username FROM NGUOI_DUNG WHERE canonical_email = ?
+`);
+const userByGoogleSubStmt = db.prepare(`
+    SELECT username, role, full_name AS fullName, email, phone, unit,
+        email_verified AS emailVerified, email_verified_at AS emailVerifiedAt,
+        canonical_email AS canonicalEmail, google_sub AS googleSub
+    FROM NGUOI_DUNG
+    WHERE google_sub = ?
+`);
+const userByCanonicalOrEmailStmt = db.prepare(`
+    SELECT username, role, full_name AS fullName, email, phone, unit,
+        email_verified AS emailVerified, email_verified_at AS emailVerifiedAt,
+        canonical_email AS canonicalEmail, google_sub AS googleSub
+    FROM NGUOI_DUNG
+    WHERE canonical_email = ? OR LOWER(TRIM(email)) = ?
+    LIMIT 1
+`);
+const linkGoogleSubStmt = db.prepare(`
+    UPDATE NGUOI_DUNG
+    SET google_sub = ?,
+        email_verified = 1,
+        email_verified_at = COALESCE(email_verified_at, ?)
     WHERE username = ?
 `);
 const insertUserStmt = db.prepare(`
     INSERT INTO NGUOI_DUNG
-        (username, password_hash, password_salt, role, full_name, email, phone, unit, created_at)
-    VALUES (?, ?, ?, 'applicant', ?, ?, ?, ?, ?)
+        (username, password_hash, password_salt, role, full_name, email, phone, unit, created_at, email_verified, email_verified_at, canonical_email, google_sub)
+    VALUES (?, ?, ?, 'applicant', ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `);
 const updateUserPasswordStmt = db.prepare(`
     UPDATE NGUOI_DUNG
@@ -2127,9 +2314,23 @@ const updateUserPasswordStmt = db.prepare(`
     WHERE username = ?
 `);
 
+function formatUserProfile(row) {
+    if (!row) return null;
+    return {
+        username: row.username,
+        role: row.role,
+        fullName: row.fullName,
+        email: row.email,
+        phone: row.phone,
+        unit: row.unit,
+        emailVerified: Boolean(row.emailVerified),
+        emailVerifiedAt: row.emailVerifiedAt || null
+    };
+}
+
 function getUserByUsername(username) {
     if (typeof username !== 'string' || !username.trim()) return null;
-    return userProfileStmt.get(username.trim().toLowerCase()) ?? null;
+    return formatUserProfile(userProfileStmt.get(username.trim().toLowerCase()));
 }
 
 function authenticateUser(username, password) {
@@ -2137,35 +2338,55 @@ function authenticateUser(username, password) {
     const record = userAuthStmt.get(username.trim().toLowerCase());
     if (!record) return null;
     if (!verifyPassword(password, record.passwordHash, record.passwordSalt)) return null;
-    return {
-        username: record.username,
-        role: record.role,
-        fullName: record.fullName,
-        email: record.email,
-        phone: record.phone,
-        unit: record.unit
-    };
+    return formatUserProfile(record);
 }
 
-function registerUser({ username, password, fullName, email, phone = null, unit = null }) {
+function registerUser({ username, password, fullName, email, phone = null, unit = null, emailVerified = 0 }) {
     return transaction(() => {
         const normalizedUsername = username.trim().toLowerCase();
+        const normalizedEmail = email.trim().toLowerCase();
+        const canonicalEmail = canonicalizeEmail(normalizedEmail);
         if (userProfileStmt.get(normalizedUsername)) {
             return { status: 409, error: 'Tên đăng nhập đã tồn tại. Vui lòng chọn tên khác.' };
         }
+        if (userByEmailStmt.get(normalizedEmail)) {
+            return { status: 409, error: MSG_DUPLICATE_EMAIL };
+        }
+        if (userByCanonicalEmailStmt.get(canonicalEmail)) {
+            return { status: 409, error: MSG_DUPLICATE_CANONICAL_EMAIL };
+        }
         const { passwordHash, passwordSalt } = hashPassword(password);
-        const normalizedEmail = email.trim().toLowerCase();
-        insertUserStmt.run(
-            normalizedUsername,
-            passwordHash,
-            passwordSalt,
-            fullName.trim(),
-            normalizedEmail,
-            phone ? phone.trim() : null,
-            unit ? unit.trim() : null,
-            new Date().toISOString()
-        );
-        return { user: userProfileStmt.get(normalizedUsername) };
+        const nowIso = new Date().toISOString();
+        const verifiedFlag = emailVerified ? 1 : 0;
+        const verifiedAt = verifiedFlag ? nowIso : null;
+        try {
+            insertUserStmt.run(
+                normalizedUsername,
+                passwordHash,
+                passwordSalt,
+                fullName.trim(),
+                normalizedEmail,
+                phone ? phone.trim() : null,
+                unit ? unit.trim() : null,
+                nowIso,
+                verifiedFlag,
+                verifiedAt,
+                canonicalEmail,
+                null
+            );
+        } catch (err) {
+            if (err && /UNIQUE constraint failed/i.test(String(err.message || ''))) {
+                if (/canonical_email/i.test(String(err.message || ''))) {
+                    return { status: 409, error: MSG_DUPLICATE_CANONICAL_EMAIL };
+                }
+                if (/email/i.test(String(err.message || ''))) {
+                    return { status: 409, error: MSG_DUPLICATE_EMAIL };
+                }
+                return { status: 409, error: 'Tên đăng nhập đã tồn tại. Vui lòng chọn tên khác.' };
+            }
+            throw err;
+        }
+        return { user: formatUserProfile(userProfileStmt.get(normalizedUsername)) };
     });
 }
 
@@ -2179,7 +2400,623 @@ function resetUserPassword({ username, email, newPassword }) {
         }
         const { passwordHash, passwordSalt } = hashPassword(newPassword);
         updateUserPasswordStmt.run(passwordHash, passwordSalt, normalizedUsername);
-        return { user: userProfileStmt.get(normalizedUsername) };
+        return { user: formatUserProfile(userProfileStmt.get(normalizedUsername)) };
+    });
+}
+
+const purgeEmailVerificationsStmt = db.prepare(`
+    DELETE FROM EMAIL_VERIFICATION_CODES
+    WHERE (consumed_at IS NOT NULL AND consumed_at < ?)
+       OR expires_at < ?
+`);
+const getVerificationByIdStmt = db.prepare(`
+    SELECT id, email, purpose, code_hash AS codeHash, code_salt AS codeSalt,
+        payload_json AS payloadJson, attempts, max_attempts AS maxAttempts,
+        expires_at AS expiresAt, resend_available_at AS resendAvailableAt,
+        resend_count AS resendCount, consumed_at AS consumedAt,
+        created_at AS createdAt, request_ip AS requestIp
+    FROM EMAIL_VERIFICATION_CODES
+    WHERE id = ?
+`);
+const consumeActiveVerificationsStmt = db.prepare(`
+    UPDATE EMAIL_VERIFICATION_CODES
+    SET consumed_at = ?
+    WHERE email = ? AND purpose = ? AND consumed_at IS NULL
+`);
+const insertEmailVerificationStmt = db.prepare(`
+    INSERT INTO EMAIL_VERIFICATION_CODES
+        (id, email, purpose, code_hash, code_salt, payload_json, attempts, max_attempts, expires_at, resend_available_at, resend_count, consumed_at, created_at, request_ip)
+    VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 0, NULL, ?, ?)
+`);
+const deleteVerificationByIdStmt = db.prepare('DELETE FROM EMAIL_VERIFICATION_CODES WHERE id = ?');
+const incrementVerificationAttemptsStmt = db.prepare('UPDATE EMAIL_VERIFICATION_CODES SET attempts = attempts + 1 WHERE id = ?');
+const consumeVerificationByIdStmt = db.prepare('UPDATE EMAIL_VERIFICATION_CODES SET consumed_at = ? WHERE id = ?');
+const rotateVerificationOtpStmt = db.prepare(`
+    UPDATE EMAIL_VERIFICATION_CODES
+    SET code_hash = ?,
+        code_salt = ?,
+        attempts = 0,
+        resend_count = resend_count + 1,
+        expires_at = ?,
+        resend_available_at = ?
+    WHERE id = ?
+`);
+const recentEmailOtpsByPurposeStmt = db.prepare(`
+    SELECT id, email, resend_available_at AS resendAvailableAt, expires_at AS expiresAt, consumed_at AS consumedAt
+    FROM EMAIL_VERIFICATION_CODES
+    WHERE purpose = ? AND created_at >= ?
+    ORDER BY created_at DESC
+`);
+const activeEmailOtpsByPurposeStmt = db.prepare(`
+    SELECT id, email, resend_available_at AS resendAvailableAt, expires_at AS expiresAt
+    FROM EMAIL_VERIFICATION_CODES
+    WHERE purpose = ? AND consumed_at IS NULL
+    ORDER BY created_at DESC
+`);
+
+function purgeExpiredEmailVerifications(olderThanHours = 24) {
+    const cutoffIso = new Date(Date.now() - olderThanHours * 3600 * 1000).toISOString();
+    return purgeEmailVerificationsStmt.run(cutoffIso, cutoffIso).changes;
+}
+
+purgeExpiredEmailVerifications(24);
+
+function findUserConflict({ username, email }) {
+    if (typeof username === 'string' && username.trim()) {
+        const normalizedUsername = username.trim().toLowerCase();
+        if (userProfileStmt.get(normalizedUsername)) {
+            return { conflict: 'USERNAME', error: 'Tên đăng nhập đã tồn tại. Vui lòng chọn tên khác.' };
+        }
+    }
+    if (typeof email === 'string' && email.trim()) {
+        const normalizedEmail = email.trim().toLowerCase();
+        if (userByEmailStmt.get(normalizedEmail)) {
+            return { conflict: 'EMAIL', error: MSG_DUPLICATE_EMAIL };
+        }
+        const canonical = canonicalizeEmail(normalizedEmail);
+        if (userByCanonicalEmailStmt.get(canonical)) {
+            return { conflict: 'CANONICAL_EMAIL', error: MSG_DUPLICATE_CANONICAL_EMAIL };
+        }
+    }
+    return null;
+}
+
+function findUserByGoogle({ googleSub, canonicalEmail, email }) {
+    if (typeof googleSub === 'string' && googleSub.trim()) {
+        const bySub = userByGoogleSubStmt.get(googleSub.trim());
+        if (bySub) {
+            return { ...formatUserProfile(bySub), googleSub: bySub.googleSub || null };
+        }
+    }
+    const normEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    const canon = canonicalEmail || (normEmail ? canonicalizeEmail(normEmail) : '');
+    if (canon || normEmail) {
+        const byEmail = userByCanonicalOrEmailStmt.get(canon, normEmail || canon);
+        if (byEmail) {
+            return { ...formatUserProfile(byEmail), googleSub: byEmail.googleSub || null };
+        }
+    }
+    return null;
+}
+
+function linkGoogleSubToUser({ username, googleSub, nowIso = new Date().toISOString() }) {
+    return transaction(() => {
+        const normalizedUsername = username.trim().toLowerCase();
+        const existing = userProfileStmt.get(normalizedUsername);
+        if (!existing) {
+            return { ok: false, status: 404, error: 'Không tìm thấy tài khoản.' };
+        }
+        if (existing.googleSub && existing.googleSub !== googleSub) {
+            return { ok: false, status: 409, error: 'Tài khoản này đã được liên kết với một tài khoản Google khác.' };
+        }
+        const subOwner = userByGoogleSubStmt.get(googleSub);
+        if (subOwner && subOwner.username !== normalizedUsername) {
+            return { ok: false, status: 409, error: 'Tài khoản Google này đã được liên kết với một tài khoản khác.' };
+        }
+        linkGoogleSubStmt.run(googleSub, nowIso, normalizedUsername);
+        return { ok: true, user: formatUserProfile(userProfileStmt.get(normalizedUsername)) };
+    });
+}
+
+function createGoogleVerifiedUser({
+    username,
+    password,
+    fullName,
+    email,
+    phone = null,
+    unit = null,
+    googleSub,
+    nowIso = new Date().toISOString()
+}) {
+    return transaction(() => {
+        const normalizedUsername = username.trim().toLowerCase();
+        const normalizedEmail = email.trim().toLowerCase();
+        const canonicalEmail = canonicalizeEmail(normalizedEmail);
+        const conflict = findUserConflict({ username: normalizedUsername, email: normalizedEmail });
+        if (conflict) {
+            return { ok: false, status: 409, error: conflict.error };
+        }
+        if (userByGoogleSubStmt.get(googleSub)) {
+            return { ok: false, status: 409, error: 'Tài khoản Google này đã được đăng ký trước đó. Vui lòng đăng nhập.' };
+        }
+        const { passwordHash, passwordSalt } = hashPassword(password);
+        try {
+            insertUserStmt.run(
+                normalizedUsername,
+                passwordHash,
+                passwordSalt,
+                fullName.trim(),
+                normalizedEmail,
+                phone ? phone.trim() : null,
+                unit ? unit.trim() : null,
+                nowIso,
+                1,
+                nowIso,
+                canonicalEmail,
+                googleSub
+            );
+        } catch (err) {
+            if (err && /UNIQUE constraint failed/i.test(String(err.message || ''))) {
+                if (/canonical_email/i.test(String(err.message || ''))) {
+                    return { ok: false, status: 409, error: MSG_DUPLICATE_CANONICAL_EMAIL };
+                }
+                if (/google_sub/i.test(String(err.message || ''))) {
+                    return { ok: false, status: 409, error: 'Tài khoản Google này đã được đăng ký trước đó.' };
+                }
+                if (/email/i.test(String(err.message || ''))) {
+                    return { ok: false, status: 409, error: MSG_DUPLICATE_EMAIL };
+                }
+                return { ok: false, status: 409, error: 'Tên đăng nhập đã tồn tại. Vui lòng chọn tên khác.' };
+            }
+            throw err;
+        }
+        return { ok: true, status: 201, user: formatUserProfile(userProfileStmt.get(normalizedUsername)) };
+    });
+}
+
+function getVerificationById(id, purpose = null) {
+    if (typeof id !== 'string' || !id.trim()) return null;
+    const row = getVerificationByIdStmt.get(id.trim());
+    if (!row) return null;
+    if (purpose && row.purpose !== purpose) return null;
+    return row;
+}
+
+function deleteVerificationById(id) {
+    if (typeof id !== 'string' || !id.trim()) return 0;
+    return deleteVerificationByIdStmt.run(id.trim()).changes;
+}
+
+function getRecentOtpRequestStats({ email, purpose = 'REGISTER', windowStartIso }) {
+    const targetCanonical = canonicalizeEmail(email);
+    const recentRows = recentEmailOtpsByPurposeStmt.all(purpose, windowStartIso);
+    const count = recentRows.filter(r => canonicalizeEmail(r.email) === targetCanonical).length;
+    const activeRows = activeEmailOtpsByPurposeStmt.all(purpose);
+    const latestActive = activeRows.find(r => canonicalizeEmail(r.email) === targetCanonical) ?? null;
+    return { count, latestActive };
+}
+
+function createRegisterVerification({
+    email,
+    username,
+    password,
+    fullName,
+    phone = null,
+    unit = null,
+    requestIp = null,
+    otpHash,
+    otpSalt,
+    expiresAt,
+    resendAvailableAt,
+    maxAttempts = 5,
+    nowIso = new Date().toISOString()
+}) {
+    return transaction(() => {
+        const normalizedUsername = username.trim().toLowerCase();
+        const normalizedEmail = email.trim().toLowerCase();
+        const conflict = findUserConflict({ username: normalizedUsername, email: normalizedEmail });
+        if (conflict) {
+            return { ok: false, status: 409, conflict: conflict.conflict, error: conflict.error };
+        }
+
+        const { passwordHash, passwordSalt } = hashPassword(password);
+        const payloadJson = JSON.stringify({
+            username: normalizedUsername,
+            passwordHash,
+            passwordSalt,
+            fullName: fullName.trim(),
+            phone: phone ? phone.trim() : null,
+            unit: unit ? unit.trim() : null,
+            role: 'applicant'
+        });
+
+        consumeActiveVerificationsStmt.run(nowIso, normalizedEmail, 'REGISTER');
+        const id = randomUUID();
+        insertEmailVerificationStmt.run(
+            id,
+            normalizedEmail,
+            'REGISTER',
+            otpHash,
+            otpSalt,
+            payloadJson,
+            maxAttempts,
+            expiresAt,
+            resendAvailableAt,
+            nowIso,
+            requestIp ? String(requestIp).slice(0, 64) : null
+        );
+        return { ok: true, id, email: normalizedEmail, expiresAt, resendAvailableAt };
+    });
+}
+
+function verifyAndCreateRegisteredUser({ verificationId, otpCode, verifyFn, nowIso = new Date().toISOString() }) {
+    return transaction(() => {
+        const row = getVerificationById(verificationId, 'REGISTER');
+        if (!row) {
+            return {
+                ok: false,
+                status: 404,
+                errorCode: 'NOT_FOUND',
+                error: 'Phiên xác thực không tồn tại. Vui lòng đăng ký lại.'
+            };
+        }
+        if (row.consumedAt) {
+            return {
+                ok: false,
+                status: 400,
+                errorCode: 'ALREADY_USED',
+                error: 'Phiên xác thực này đã được sử dụng hoặc đã bị thay thế bằng mã mới. Vui lòng kiểm tra email mới nhất hoặc đăng ký lại.'
+            };
+        }
+        if (Date.parse(row.expiresAt) <= Date.parse(nowIso)) {
+            return {
+                ok: false,
+                status: 400,
+                errorCode: 'EXPIRED',
+                error: 'Mã OTP đã hết hạn (quá 10 phút). Vui lòng bấm Gửi lại mã hoặc đăng ký lại.'
+            };
+        }
+        if (row.attempts >= row.maxAttempts) {
+            return {
+                ok: false,
+                status: 429,
+                errorCode: 'MAX_ATTEMPTS',
+                remainingAttempts: 0,
+                locked: true,
+                error: 'Bạn đã nhập sai mã OTP quá 5 lần. Phiên này đã bị khóa, vui lòng bấm Gửi lại mã hoặc sửa thông tin để đăng ký lại.'
+            };
+        }
+
+        const matched = verifyFn(otpCode, row.codeHash, row.codeSalt);
+        if (!matched) {
+            incrementVerificationAttemptsStmt.run(row.id);
+            const nextAttempts = row.attempts + 1;
+            const remaining = Math.max(0, row.maxAttempts - nextAttempts);
+            if (remaining === 0) {
+                return {
+                    ok: false,
+                    status: 400,
+                    errorCode: 'MAX_ATTEMPTS',
+                    remainingAttempts: 0,
+                    locked: true,
+                    error: 'Bạn đã nhập sai mã OTP quá 5 lần. Phiên này đã bị khóa, vui lòng bấm Gửi lại mã hoặc sửa thông tin để đăng ký lại.'
+                };
+            }
+            return {
+                ok: false,
+                status: 400,
+                errorCode: 'INVALID_OTP',
+                remainingAttempts: remaining,
+                locked: false,
+                error: `Mã OTP không chính xác. Bạn còn ${remaining} lần thử.`
+            };
+        }
+
+        let payload;
+        try {
+            payload = JSON.parse(row.payloadJson || '{}');
+        } catch {
+            consumeVerificationByIdStmt.run(nowIso, row.id);
+            return {
+                ok: false,
+                status: 400,
+                errorCode: 'INVALID_PAYLOAD',
+                error: 'Dữ liệu phiên đăng ký không hợp lệ. Vui lòng đăng ký lại.'
+            };
+        }
+
+        const conflict = findUserConflict({ username: payload.username, email: row.email });
+        if (conflict) {
+            consumeVerificationByIdStmt.run(nowIso, row.id);
+            return {
+                ok: false,
+                status: 409,
+                errorCode: 'CONFLICT',
+                error: conflict.error
+            };
+        }
+
+        try {
+            insertUserStmt.run(
+                payload.username,
+                payload.passwordHash,
+                payload.passwordSalt,
+                payload.fullName,
+                row.email,
+                payload.phone || null,
+                payload.unit || null,
+                nowIso,
+                1,
+                nowIso,
+                canonicalizeEmail(row.email),
+                null
+            );
+        } catch (err) {
+            if (err && /UNIQUE constraint failed/i.test(String(err.message || ''))) {
+                consumeVerificationByIdStmt.run(nowIso, row.id);
+                return {
+                    ok: false,
+                    status: 409,
+                    errorCode: 'CONFLICT',
+                    error: /canonical_email/i.test(String(err.message || ''))
+                        ? MSG_DUPLICATE_CANONICAL_EMAIL
+                        : (/email/i.test(String(err.message || ''))
+                            ? MSG_DUPLICATE_EMAIL
+                            : 'Tên đăng nhập đã tồn tại. Vui lòng chọn tên khác.')
+                };
+            }
+            throw err;
+        }
+
+        consumeVerificationByIdStmt.run(nowIso, row.id);
+        return {
+            ok: true,
+            status: 201,
+            user: formatUserProfile(userProfileStmt.get(payload.username))
+        };
+    });
+}
+
+const updateUserPasswordAndVerifyStmt = db.prepare(`
+    UPDATE NGUOI_DUNG
+    SET password_hash = ?,
+        password_salt = ?,
+        email_verified = 1,
+        email_verified_at = COALESCE(email_verified_at, ?)
+    WHERE username = ?
+`);
+
+function findUserForPasswordReset({ username, email }) {
+    if (typeof username !== 'string' || !username.trim() || typeof email !== 'string' || !email.trim()) {
+        return null;
+    }
+    const normalizedUsername = username.trim().toLowerCase();
+    const normalizedEmail = email.trim().toLowerCase();
+    const existing = userProfileStmt.get(normalizedUsername);
+    if (!existing || existing.email.trim().toLowerCase() !== normalizedEmail) {
+        return null;
+    }
+    return formatUserProfile(existing);
+}
+
+function createResetPasswordVerification({
+    username,
+    email,
+    requestIp = null,
+    otpHash,
+    otpSalt,
+    expiresAt,
+    resendAvailableAt,
+    maxAttempts = 5,
+    nowIso = new Date().toISOString()
+}) {
+    return transaction(() => {
+        const normalizedUsername = username.trim().toLowerCase();
+        const normalizedEmail = email.trim().toLowerCase();
+        consumeActiveVerificationsStmt.run(nowIso, normalizedEmail, 'RESET_PASSWORD');
+        const id = randomUUID();
+        insertEmailVerificationStmt.run(
+            id,
+            normalizedEmail,
+            'RESET_PASSWORD',
+            otpHash,
+            otpSalt,
+            JSON.stringify({ username: normalizedUsername }),
+            maxAttempts,
+            expiresAt,
+            resendAvailableAt,
+            nowIso,
+            requestIp ? String(requestIp).slice(0, 64) : null
+        );
+        return { ok: true, id, email: normalizedEmail, expiresAt, resendAvailableAt };
+    });
+}
+
+function verifyAndResetPassword({ verificationId, otpCode, newPassword, verifyFn, nowIso = new Date().toISOString() }) {
+    return transaction(() => {
+        const row = getVerificationById(verificationId, 'RESET_PASSWORD');
+        if (!row) {
+            return {
+                ok: false,
+                status: 404,
+                errorCode: 'NOT_FOUND',
+                error: 'Phiên xác thực đặt lại mật khẩu không tồn tại. Vui lòng thực hiện lại.'
+            };
+        }
+        if (row.consumedAt) {
+            return {
+                ok: false,
+                status: 400,
+                errorCode: 'ALREADY_USED',
+                error: 'Phiên xác thực này đã được sử dụng hoặc đã bị thay thế bằng mã mới. Vui lòng kiểm tra email mới nhất hoặc yêu cầu lại.'
+            };
+        }
+        if (Date.parse(row.expiresAt) <= Date.parse(nowIso)) {
+            return {
+                ok: false,
+                status: 400,
+                errorCode: 'EXPIRED',
+                error: 'Mã OTP đã hết hạn (quá 10 phút). Vui lòng bấm Gửi lại mã hoặc yêu cầu lại.'
+            };
+        }
+        if (row.attempts >= row.maxAttempts) {
+            return {
+                ok: false,
+                status: 429,
+                errorCode: 'MAX_ATTEMPTS',
+                remainingAttempts: 0,
+                locked: true,
+                error: 'Bạn đã nhập sai mã OTP quá 5 lần. Phiên này đã bị khóa, vui lòng bấm Gửi lại mã hoặc quay lại yêu cầu mới.'
+            };
+        }
+
+        const matched = verifyFn(otpCode, row.codeHash, row.codeSalt);
+        if (!matched) {
+            incrementVerificationAttemptsStmt.run(row.id);
+            const nextAttempts = row.attempts + 1;
+            const remaining = Math.max(0, row.maxAttempts - nextAttempts);
+            if (remaining === 0) {
+                return {
+                    ok: false,
+                    status: 400,
+                    errorCode: 'MAX_ATTEMPTS',
+                    remainingAttempts: 0,
+                    locked: true,
+                    error: 'Bạn đã nhập sai mã OTP quá 5 lần. Phiên này đã bị khóa, vui lòng bấm Gửi lại mã hoặc quay lại yêu cầu mới.'
+                };
+            }
+            return {
+                ok: false,
+                status: 400,
+                errorCode: 'INVALID_OTP',
+                remainingAttempts: remaining,
+                locked: false,
+                error: `Mã OTP không chính xác. Bạn còn ${remaining} lần thử.`
+            };
+        }
+
+        let payload;
+        try {
+            payload = JSON.parse(row.payloadJson || '{}');
+        } catch {
+            consumeVerificationByIdStmt.run(nowIso, row.id);
+            return {
+                ok: false,
+                status: 400,
+                errorCode: 'INVALID_PAYLOAD',
+                error: 'Dữ liệu phiên đặt lại mật khẩu không hợp lệ. Vui lòng thực hiện lại.'
+            };
+        }
+
+        const existing = findUserForPasswordReset({ username: payload.username, email: row.email });
+        if (!existing) {
+            consumeVerificationByIdStmt.run(nowIso, row.id);
+            return {
+                ok: false,
+                status: 400,
+                errorCode: 'ACCOUNT_CHANGED',
+                error: 'Thông tin tài khoản đã thay đổi. Vui lòng thực hiện lại yêu cầu đặt lại mật khẩu.'
+            };
+        }
+
+        const { passwordHash, passwordSalt } = hashPassword(newPassword);
+        updateUserPasswordAndVerifyStmt.run(passwordHash, passwordSalt, nowIso, existing.username);
+        consumeVerificationByIdStmt.run(nowIso, row.id);
+        return {
+            ok: true,
+            status: 200,
+            username: existing.username,
+            email: row.email,
+            message: 'Đặt lại mật khẩu thành công. Toàn bộ phiên đăng nhập cũ đã được đăng xuất, vui lòng đăng nhập bằng mật khẩu mới.'
+        };
+    });
+}
+
+function rotateVerificationOtp({
+    verificationId,
+    purpose = 'REGISTER',
+    otpHash,
+    otpSalt,
+    expiresAt,
+    resendAvailableAt,
+    nowIso = new Date().toISOString(),
+    maxResends = 3
+}) {
+    return transaction(() => {
+        const row = getVerificationById(verificationId, purpose);
+        if (!row) {
+            return {
+                ok: false,
+                status: 404,
+                errorCode: 'NOT_FOUND',
+                error: 'Phiên xác thực không tồn tại. Vui lòng đăng ký lại.'
+            };
+        }
+        if (row.consumedAt) {
+            return {
+                ok: false,
+                status: 400,
+                errorCode: 'ALREADY_USED',
+                error: 'Phiên xác thực này đã kết thúc. Vui lòng đăng ký lại.'
+            };
+        }
+        if (row.resendCount >= maxResends) {
+            return {
+                ok: false,
+                status: 429,
+                errorCode: 'MAX_RESENDS',
+                error: `Bạn đã dùng hết số lần gửi lại mã OTP (tối đa ${maxResends} lần). Vui lòng quay lại sửa thông tin để tạo phiên đăng ký mới.`
+            };
+        }
+        const cooldownMs = Date.parse(row.resendAvailableAt) - Date.parse(nowIso);
+        if (cooldownMs > 0) {
+            const retryAfterSeconds = Math.max(1, Math.ceil(cooldownMs / 1000));
+            return {
+                ok: false,
+                status: 429,
+                errorCode: 'COOLDOWN',
+                retryAfterSeconds,
+                error: `Vui lòng đợi ${retryAfterSeconds} giây nữa trước khi gửi lại mã OTP.`
+            };
+        }
+
+        if (purpose === 'REGISTER' && row.payloadJson) {
+            try {
+                const payload = JSON.parse(row.payloadJson);
+                const conflict = findUserConflict({ username: payload.username, email: row.email });
+                if (conflict) {
+                    consumeVerificationByIdStmt.run(nowIso, row.id);
+                    return { ok: false, status: 409, errorCode: 'CONFLICT', error: conflict.error };
+                }
+            } catch {
+                // Bỏ qua nếu payload không phải JSON hợp lệ
+            }
+        } else if (purpose === 'RESET_PASSWORD' && row.payloadJson) {
+            try {
+                const payload = JSON.parse(row.payloadJson);
+                if (!findUserForPasswordReset({ username: payload.username, email: row.email })) {
+                    consumeVerificationByIdStmt.run(nowIso, row.id);
+                    return {
+                        ok: false,
+                        status: 400,
+                        errorCode: 'ACCOUNT_CHANGED',
+                        error: 'Thông tin tài khoản đã thay đổi. Vui lòng thực hiện lại yêu cầu đặt lại mật khẩu.'
+                    };
+                }
+            } catch {
+                // Bỏ qua nếu payload không phải JSON hợp lệ
+            }
+        }
+
+        rotateVerificationOtpStmt.run(otpHash, otpSalt, expiresAt, resendAvailableAt, row.id);
+        const nextResendCount = row.resendCount + 1;
+        return {
+            ok: true,
+            resendCount: nextResendCount,
+            resendRemaining: Math.max(0, maxResends - nextResendCount),
+            expiresAt,
+            resendAvailableAt
+        };
     });
 }
 
@@ -2206,6 +3043,12 @@ function _shiftCancelledAtForTest(code, secondsAgo) {
 }
 
 module.exports = {
+    _db: db,
+    migrateUserAndVerificationSchema,
+    userSchemaMigrationResult,
+    MSG_DUPLICATE_EMAIL,
+    MSG_DUPLICATE_CANONICAL_EMAIL,
+    MSG_EMAIL_NOT_VERIFIED,
     roomDetails, getOptions, createOrder, ordersForUser, orderForUser, cancelOrder,
     requestCancelApprovedOrder, getCancelPolicyStatus, _shiftCancelledAtForTest,
     listReviewQueue, getReview, reviewOrder, cancelApprovedOrder, getStaffRoomSchedule,
@@ -2215,6 +3058,10 @@ module.exports = {
     listBookingRecords, getBookingRecord, claimReviewEmail, settleReviewEmail, retryFailedReviewEmails,
     formatOrderEmail, getMinAdvanceDays, addWorkingDays,
     getUserByUsername, authenticateUser, registerUser, resetUserPassword,
+    purgeExpiredEmailVerifications, findUserConflict, getVerificationById, deleteVerificationById,
+    getRecentOtpRequestStats, createRegisterVerification, verifyAndCreateRegisteredUser, rotateVerificationOtp,
+    findUserForPasswordReset, createResetPasswordVerification, verifyAndResetPassword,
+    findUserByGoogle, linkGoogleSubToUser, createGoogleVerifiedUser,
     seedAllBuildingsSchedule, dateFromToday, toVietnamDateString, diffDaysVN, diffDaysFromToday,
     getRoomsWithBuildings, getHotlineContact, getMultiRushWarning,
     computeOrderPriority, classifyOrderPriority,

@@ -65,8 +65,8 @@
     <!-- NỘI DUNG -->
     <main class="search-content">
 
-        <h1>Tra cứu phòng &amp; Đăng ký</h1>
-        <p class="search-demo-note">Chọn số lượng phòng cần mượn, chọn ngày và lọc theo Tòa, Tầng, Phòng, Sức chứa hoặc Ca sử dụng để tra cứu từng tiết.</p>
+        <h1 id="search-page-heading">Tra cứu phòng &amp; Đăng ký</h1>
+        <p id="search-page-subtitle" class="search-demo-note">Chọn số lượng phòng cần mượn, chọn ngày và lọc theo Tòa, Tầng, Phòng, Sức chứa hoặc Ca sử dụng để tra cứu từng tiết.</p>
 
         <section class="search-unified-card" aria-label="Bộ lọc tra cứu phòng và đăng ký">
             <div id="booking-mode-panel" class="booking-mode-header">
@@ -221,7 +221,8 @@
                     </div>
                     <div class="search-field">
                         <label for="qb-email">Email liên hệ</label>
-                        <input id="qb-email" name="email" type="email" placeholder="Ví dụ: nguyenvana@gmail.com" maxlength="254" required>
+                        <input id="qb-email" name="email" type="email" class="field-readonly" placeholder="Email đã xác thực" maxlength="254" readonly aria-readonly="true" required>
+                        <span class="verified-email-badge">✓ Email đã xác thực của tài khoản</span>
                     </div>
                     <div class="search-field booking-full-width">
                         <label for="qb-unit">Đơn vị hoặc lớp</label>
@@ -242,6 +243,7 @@
                     </div>
                 </div>
 
+                <p id="qb-unverified-banner" class="modal-unverified-banner" role="alert" hidden></p>
                 <p id="qb-priority-warning" class="modal-warning" hidden></p>
                 <p id="qb-warning" class="modal-warning" hidden></p>
                 <p id="qb-error" class="booking-message qb-error-text" role="status"></p>

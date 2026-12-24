@@ -6,10 +6,24 @@ const assert = require('node:assert/strict');
 const http = require('node:http');
 const { PassThrough } = require('node:stream');
 const { readFileSync } = require('node:fs');
+const { DatabaseSync } = require('node:sqlite');
 const path = require('node:path');
 
-const { app } = require('../server');
+const { app, setTestDeps, resetTestDeps } = require('../server');
 const bookings = require('../booking-store');
+const emailVerif = require('../email-verification');
+
+const sentOtpEmails = [];
+const defaultMockMailer = async mail => {
+    sentOtpEmails.push(mail);
+    return { ok: true };
+};
+const defaultMockMxResolver = async () => [{ exchange: 'mx.example.internal', priority: 10 }];
+
+setTestDeps({
+    otpMailer: defaultMockMailer,
+    mxResolver: defaultMockMxResolver
+});
 
 function extractCaptchaCode(svg) {
     return [...svg.matchAll(/<text[^>]*>([^<]+)<\/text>/g)].map(match => match[1]).join('');
@@ -119,34 +133,77 @@ async function login(username, password, ip = '10.0.0.2') {
     return res;
 }
 
-test('1. Đăng ký tài khoản mới, đăng nhập, đặt lại mật khẩu và phân quyền RBAC', async () => {
-    const ip = '10.0.1.1';
-    const captcha1 = await getSolvedCaptcha(ip);
-
-    const regRes = await inject({
+async function registerUserViaOtp({ username, password, fullName, email, phone = '', unit = '' }, ip = '10.0.0.3') {
+    const cap = await getSolvedCaptcha(ip);
+    const normalizedEmail = email.trim().toLowerCase();
+    const reqRes = await inject({
         method: 'POST',
-        url: '/api/register',
+        url: '/api/register/request-otp',
+        ip,
+        body: { username, password, fullName, email, phone, unit, ...cap }
+    });
+    assert.equal(reqRes.status, 200, `request-otp phải trả 200 cho ${username}, nhận ${reqRes.status}: ${reqRes.text}`);
+    assert.equal(reqRes.json.otpCode, undefined, 'Không bao giờ được trả otpCode trong JSON');
+    const lastMail = [...sentOtpEmails].reverse().find(m => m.to === normalizedEmail);
+    assert.ok(lastMail, `Phải gửi email OTP tới ${normalizedEmail}`);
+    const verifyRes = await inject({
+        method: 'POST',
+        url: '/api/register/verify-otp',
+        ip,
+        body: { verificationId: reqRes.json.verificationId, otpCode: lastMail.otpCode }
+    });
+    return { reqRes, verifyRes, mail: lastMail };
+}
+
+async function resetPasswordViaOtp({ username, email, newPassword }, ip = '10.0.0.4') {
+    const cap = await getSolvedCaptcha(ip);
+    const normalizedEmail = email.trim().toLowerCase();
+    const reqRes = await inject({
+        method: 'POST',
+        url: '/api/forgot-password/request-otp',
+        ip,
+        body: { username, email, ...cap }
+    });
+    assert.equal(reqRes.status, 200, `forgot-password/request-otp phải trả 200 cho ${username}, nhận ${reqRes.status}: ${reqRes.text}`);
+    assert.equal(reqRes.json.otpCode, undefined, 'Không bao giờ được trả otpCode trong JSON');
+    const lastMail = [...sentOtpEmails].reverse().find(m => m.to === normalizedEmail && m.purpose === 'RESET_PASSWORD');
+    assert.ok(lastMail, `Phải gửi email OTP RESET_PASSWORD tới ${normalizedEmail}`);
+    const verifyRes = await inject({
+        method: 'POST',
+        url: '/api/forgot-password/verify-otp',
         ip,
         body: {
-            username: 'sv_test01',
-            password: 'Password123',
-            fullName: 'Lê Minh Tuấn',
-            email: 'SV_TEST01@UEH.EDU.VN',
-            phone: '0909888777',
-            unit: 'Lớp K49-HTTT',
-            ...captcha1
+            verificationId: reqRes.json.verificationId,
+            otpCode: lastMail.otpCode,
+            newPassword,
+            confirmPassword: newPassword
         }
     });
+    return { reqRes, verifyRes, mail: lastMail };
+}
+
+test('1. Đăng ký tài khoản mới, đăng nhập, đặt lại mật khẩu và phân quyền RBAC', async () => {
+    const ip = '10.0.1.1';
+
+    const { verifyRes: regRes } = await registerUserViaOtp({
+        username: 'sv_test01',
+        password: 'Password123',
+        fullName: 'Lê Minh Tuấn',
+        email: 'SV_TEST01@UEH.EDU.VN',
+        phone: '0909888777',
+        unit: 'Lớp K49-HTTT'
+    }, ip);
     assert.equal(regRes.status, 201);
     assert.equal(regRes.json.user.username, 'sv_test01');
     assert.equal(regRes.json.user.role, 'applicant');
     assert.equal(regRes.json.user.email, 'sv_test01@ueh.edu.vn');
+    assert.equal(regRes.json.user.emailVerified, true);
 
-    // Trùng username bị từ chối 409
+    // Trùng username bị từ chối 409 ở bước request-otp
     const captchaDup = await getSolvedCaptcha(ip);
     const dupRes = await inject({
         method: 'POST',
-        url: '/api/register',
+        url: '/api/register/request-otp',
         ip,
         body: {
             username: 'sv_test01',
@@ -175,19 +232,12 @@ test('1. Đăng ký tài khoản mới, đăng nhập, đặt lại mật khẩu
     const applicantRecords = await inject({ method: 'GET', url: '/api/booking-records', cookie: loginRes.cookie, ip });
     assert.equal(applicantRecords.status, 403);
 
-    // Quên mật khẩu: đổi mật khẩu thật và thu hồi session cũ
-    const captchaReset = await getSolvedCaptcha(ip);
-    const resetRes = await inject({
-        method: 'POST',
-        url: '/api/forgot-password',
-        ip,
-        body: {
-            username: 'sv_test01',
-            email: 'sv_test01@ueh.edu.vn',
-            newPassword: 'NewPassword456',
-            ...captchaReset
-        }
-    });
+    // Quên mật khẩu qua OTP 6 số: đổi mật khẩu thật và thu hồi session cũ
+    const { verifyRes: resetRes } = await resetPasswordViaOtp({
+        username: 'sv_test01',
+        email: 'sv_test01@ueh.edu.vn',
+        newPassword: 'NewPassword456'
+    }, ip);
     assert.equal(resetRes.status, 200);
 
     const oldSessionCheck = await inject({ method: 'GET', url: '/api/session', cookie: loginRes.cookie, ip });
@@ -855,21 +905,14 @@ test('7. Phase 5: Chống spam đơn chờ, đặt nhiều phòng (NHIEU_PHONG) 
 
 test('8. Hủy đơn phân tầng 2 cấp & Chống spam: Không gửi mail tự hủy CHO_DUYET, Cooldown 60s & Quota 3 lần/ngày', async () => {
     const ip = '10.0.8.1';
-    const capReg = await getSolvedCaptcha(ip);
-    const regRes = await inject({
-        method: 'POST',
-        url: '/api/register',
-        ip,
-        body: {
-            username: 'sv_cancel_quota',
-            password: 'Password123',
-            fullName: 'Lê Minh C',
-            email: 'leminhc@gmail.com',
-            phone: '0911223344',
-            unit: 'Lớp K49-KTPM',
-            ...capReg
-        }
-    });
+    const { verifyRes: regRes } = await registerUserViaOtp({
+        username: 'sv_cancel_quota',
+        password: 'Password123',
+        fullName: 'Lê Minh C',
+        email: 'leminhc@gmail.com',
+        phone: '0911223344',
+        unit: 'Lớp K49-KTPM'
+    }, ip);
     assert.equal(regRes.status, 201);
 
     const user = await login('sv_cancel_quota', 'Password123', ip);
@@ -1003,13 +1046,9 @@ test('9. Phase 7: Kiến trúc Ca -> Tiết (15 tiết), overlap từng tiết, 
 
     // Tạo 3 tài khoản người đăng ký mới để test độc lập + đăng nhập 2 cán bộ
     const registerAndLogin = async (username, fullName, email) => {
-        const cap = await getSolvedCaptcha(ip);
-        const reg = await inject({
-            method: 'POST',
-            url: '/api/register',
-            ip,
-            body: { username, password: 'Password123', fullName, email, phone: '0912345678', unit: 'Khoa CNTT', ...cap }
-        });
+        const { verifyRes: reg } = await registerUserViaOtp({
+            username, password: 'Password123', fullName, email, phone: '0912345678', unit: 'Khoa CNTT'
+        }, ip);
         assert.equal(reg.status, 201);
         const lg = await login(username, 'Password123', ip);
         assert.equal(lg.status, 200);
@@ -1019,9 +1058,9 @@ test('9. Phase 7: Kiến trúc Ca -> Tiết (15 tiết), overlap từng tiết, 
     const [staff1, staff2, u1, u2, u3] = await Promise.all([
         login('canbo_demo', 'CanBo3260!', ip),
         login('canbo02', 'CanBo3260!', ip),
-        registerAndLogin('sv_p7_u1', 'Nguyễn Tiết Một', 'p7u1@gmail.com'),
-        registerAndLogin('sv_p7_u2', 'Trần Tiết Hai', 'p7u2@gmail.com'),
-        registerAndLogin('sv_p7_u3', 'Lê Tiết Bốn', 'p7u3@gmail.com')
+        registerAndLogin('sv_p7_u1', 'Nguyễn Tiết Một', 'p7user01@gmail.com'),
+        registerAndLogin('sv_p7_u2', 'Trần Tiết Hai', 'p7user02@gmail.com'),
+        registerAndLogin('sv_p7_u3', 'Lê Tiết Bốn', 'p7user03@gmail.com')
     ]);
 
     // Chọn 1 khung CA_SANG TRONG chưa hết giờ trên tòa C7 (trong vòng 1 tuần cho đơn 1 phòng)
@@ -1215,13 +1254,9 @@ test('10. Phase 8: Seed 29 ngày, phân tầng ưu tiên 5 bậc (0..6 / >=7), n
     assert.equal(secondSeed.skipped, true, 'Lần gọi seed thứ 2 phải short-circuit');
 
     const registerUser = async (username, fullName, email) => {
-        const cap = await getSolvedCaptcha(ip);
-        const r = await inject({
-            method: 'POST',
-            url: '/api/register',
-            ip,
-            body: { username, password: 'Password123', fullName, email, phone: '0987654321', unit: 'Khoa CNTT', ...cap }
-        });
+        const { verifyRes: r } = await registerUserViaOtp({
+            username, password: 'Password123', fullName, email, phone: '0987654321', unit: 'Khoa CNTT'
+        }, ip);
         assert.equal(r.status, 201);
         const lg = await login(username, 'Password123', ip);
         assert.equal(lg.status, 200);
@@ -1230,13 +1265,13 @@ test('10. Phase 8: Seed 29 ngày, phân tầng ưu tiên 5 bậc (0..6 / >=7), n
 
     const [staff, uT4, uT3, uT2, uT1, uT1Mix, uT5a, uT5b] = await Promise.all([
         login('canbo_demo', 'CanBo3260!', ip),
-        registerUser('p8_u1', 'Phạm Thi Cử', 'p8u1@gmail.com'),
-        registerUser('p8_u2', 'Nguyễn Thường', 'p8u2@gmail.com'),
-        registerUser('p8_u3', 'Lê Đặt Xa', 'p8u3@gmail.com'),
-        registerUser('p8_u4', 'Trần Đặt Gấp', 'p8u4@gmail.com'),
-        registerUser('p8_u5', 'Vũ Trộn Ngày', 'p8u5@gmail.com'),
-        registerUser('p8_u6', 'Hoàng Kế Hoạch 1', 'p8u6@gmail.com'),
-        registerUser('p8_u7', 'Đặng Kế Hoạch 2', 'p8u7@gmail.com')
+        registerUser('p8_u1', 'Phạm Thi Cử', 'p8user01@gmail.com'),
+        registerUser('p8_u2', 'Nguyễn Thường', 'p8user02@gmail.com'),
+        registerUser('p8_u3', 'Lê Đặt Xa', 'p8user03@gmail.com'),
+        registerUser('p8_u4', 'Trần Đặt Gấp', 'p8user04@gmail.com'),
+        registerUser('p8_u5', 'Vũ Trộn Ngày', 'p8user05@gmail.com'),
+        registerUser('p8_u6', 'Hoàng Kế Hoạch 1', 'p8user06@gmail.com'),
+        registerUser('p8_u7', 'Đặng Kế Hoạch 2', 'p8user07@gmail.com')
     ]);
 
     const optRes = await inject({ method: 'GET', url: '/api/booking-options', cookie: uT4.cookie, ip });
@@ -1421,4 +1456,1317 @@ test('10. Phase 8: Seed 29 ngày, phân tầng ưu tiên 5 bậc (0..6 / >=7), n
     });
     assert.equal(anchored.leadDaysMin, 8);
     assert.equal(anchored.priorityTier, 5);
+});
+
+test('11. Phase 10: Schema 9 bảng (EMAIL_VERIFICATION_CODES), UNIQUE email, migration 1 lần & dọn giao diện Cán bộ', async () => {
+    const ip = '10.0.11.1';
+    const db = bookings._db;
+
+    // 11.1 Xác nhận đủ 9 bảng, 2 cột mới ở NGUOI_DUNG và idx_nguoi_dung_email_unique
+    const tableNames = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+        .all()
+        .map(row => row.name);
+    assert.deepEqual(tableNames, [
+        'CA_SU_DUNG',
+        'CHI_TIET_DON_DANG_KY',
+        'DON_DANG_KY',
+        'EMAIL_VERIFICATION_CODES',
+        'LICH_PHONG',
+        'NGUOI_DUNG',
+        'PHONG',
+        'REVIEW_EMAIL_OUTBOX',
+        'TIET_HOC'
+    ]);
+
+    const userCols = db.prepare('PRAGMA table_info(NGUOI_DUNG)').all().map(c => c.name);
+    assert.ok(userCols.includes('email_verified'));
+    assert.ok(userCols.includes('email_verified_at'));
+
+    const uniqueIdx = db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_nguoi_dung_email_unique'").get();
+    assert.ok(uniqueIdx, 'Phải có UNIQUE INDEX idx_nguoi_dung_email_unique');
+    assert.match(uniqueIdx.sql, /UNIQUE/i);
+    assert.equal(db.prepare('PRAGMA foreign_key_check').get(), undefined);
+
+    // 11.2 Cả 4 tài khoản demo đều có emailVerified === true và emailVerifiedAt !== null qua GET /api/session
+    for (const [username, password] of [
+        ['demo01', 'Demo3260!'],
+        ['demo02', 'Demo3260!'],
+        ['canbo_demo', 'CanBo3260!'],
+        ['canbo02', 'CanBo3260!']
+    ]) {
+        const lg = await login(username, password, ip);
+        assert.equal(lg.status, 200);
+        assert.equal(lg.json.emailVerified, true);
+        assert.ok(lg.json.emailVerifiedAt);
+
+        const sess = await inject({ method: 'GET', url: '/api/session', cookie: lg.cookie, ip });
+        assert.equal(sess.status, 200);
+        assert.equal(sess.json.emailVerified, true);
+        assert.ok(sess.json.emailVerifiedAt);
+    }
+
+    // 11.3 Trùng email không phân biệt hoa/thường & khoảng trắng -> 409 Conflict ở /api/register/request-otp
+    const capDupEmail = await getSolvedCaptcha(ip);
+    const dupEmailRes = await inject({
+        method: 'POST',
+        url: '/api/register/request-otp',
+        ip,
+        body: {
+            username: 'sv_dup_email_p10',
+            password: 'Password123',
+            fullName: 'Người trùng email',
+            email: '  DEMO01@UEH.EDU.VN  ',
+            phone: '0901112223',
+            unit: 'Khoa CNTT',
+            ...capDupEmail
+        }
+    });
+    assert.equal(dupEmailRes.status, 409);
+    assert.equal(dupEmailRes.json.error, bookings.MSG_DUPLICATE_EMAIL);
+
+    // Endpoint POST /api/register cũ bị khóa -> luôn trả 400
+    const legacyRegRes = await inject({
+        method: 'POST',
+        url: '/api/register',
+        ip,
+        body: { username: 'legacy_u', password: 'Password123', fullName: 'A', email: 'legacy@ueh.edu.vn' }
+    });
+    assert.equal(legacyRegRes.status, 400);
+
+    // 11.4 Ràng buộc CHECK của EMAIL_VERIFICATION_CODES
+    const insertCode = db.prepare(`
+        INSERT INTO EMAIL_VERIFICATION_CODES
+            (id, email, purpose, code_hash, code_salt, payload_json, attempts, max_attempts, expires_at, resend_available_at, resend_count, created_at, request_ip)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const nowIso = new Date().toISOString();
+    const expIso = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+    const resendIso = new Date(Date.now() + 60 * 1000).toISOString();
+
+    assert.throws(() => {
+        insertCode.run('id-bad-purpose', 'a@ueh.edu.vn', 'INVALID', 'h', 's', null, 0, 5, expIso, resendIso, 0, nowIso, '127.0.0.1');
+    }, /CHECK constraint failed/i);
+
+    assert.throws(() => {
+        insertCode.run('id-bad-resend', 'a@ueh.edu.vn', 'REGISTER', 'h', 's', null, 0, 5, expIso, resendIso, 4, nowIso, '127.0.0.1');
+    }, /CHECK constraint failed/i);
+
+    insertCode.run('id-ok-reg', 'a@ueh.edu.vn', 'REGISTER', 'h1', 's1', '{"username":"u1"}', 0, 5, expIso, resendIso, 0, nowIso, '127.0.0.1');
+    insertCode.run('id-ok-rst', 'b@ueh.edu.vn', 'RESET_PASSWORD', 'h2', 's2', null, 0, 5, expIso, resendIso, 3, nowIso, '127.0.0.1');
+    const savedCodes = db.prepare("SELECT id, purpose FROM EMAIL_VERIFICATION_CODES WHERE id IN ('id-ok-reg', 'id-ok-rst') ORDER BY id").all();
+    assert.equal(savedCodes.length, 2);
+
+    // 11.5 Kiểm tra migration ĐÚNG 1 LẦN từ DB cũ giả lập
+    const legacyDb = new DatabaseSync(':memory:');
+    try {
+        legacyDb.exec(`
+            PRAGMA foreign_keys = ON;
+            CREATE TABLE NGUOI_DUNG (
+                username TEXT PRIMARY KEY,
+                password_hash TEXT NOT NULL,
+                password_salt TEXT NOT NULL,
+                role TEXT NOT NULL CHECK (role IN ('applicant', 'staff')),
+                full_name TEXT NOT NULL,
+                email TEXT NOT NULL,
+                phone TEXT,
+                unit TEXT,
+                created_at TEXT NOT NULL
+            ) STRICT;
+        `);
+        legacyDb.prepare(`
+            INSERT INTO NGUOI_DUNG (username, password_hash, password_salt, role, full_name, email, phone, unit, created_at)
+            VALUES ('old_user', 'h', 's', 'applicant', 'Người dùng cũ', 'old@ueh.edu.vn', NULL, NULL, '2026-01-01T00:00:00.000Z')
+        `).run();
+
+        const firstMig = bookings.migrateUserAndVerificationSchema(legacyDb, '2026-12-24T00:00:00.000Z');
+        assert.equal(firstMig.addedEmailVerified, true);
+        assert.equal(firstMig.backfilledUsers, 1);
+        assert.equal(firstMig.emailUniqueIndexCreated, true);
+
+        const oldUserRow = legacyDb.prepare("SELECT email_verified, email_verified_at FROM NGUOI_DUNG WHERE username = 'old_user'").get();
+        assert.equal(oldUserRow.email_verified, 1);
+        assert.equal(oldUserRow.email_verified_at, '2026-01-01T00:00:00.000Z');
+
+        // Chèn thêm user mới có email_verified = 0, chạy migration lần 2 -> phải giữ nguyên 0
+        legacyDb.prepare(`
+            INSERT INTO NGUOI_DUNG (username, password_hash, password_salt, role, full_name, email, phone, unit, created_at, email_verified, email_verified_at)
+            VALUES ('new_unverified', 'h', 's', 'applicant', 'Người chưa xác thực', 'unverified@ueh.edu.vn', NULL, NULL, '2026-12-24T00:00:00.000Z', 0, NULL)
+        `).run();
+
+        const secondMig = bookings.migrateUserAndVerificationSchema(legacyDb, '2026-12-24T01:00:00.000Z');
+        assert.equal(secondMig.addedEmailVerified, false);
+        assert.equal(secondMig.backfilledUsers, 0);
+
+        const unverifiedRow = legacyDb.prepare("SELECT email_verified, email_verified_at FROM NGUOI_DUNG WHERE username = 'new_unverified'").get();
+        assert.equal(unverifiedRow.email_verified, 0);
+        assert.equal(unverifiedRow.email_verified_at, null);
+    } finally {
+        legacyDb.close();
+    }
+
+    // 11.6 Không sập khi DB cũ có email trùng -> bỏ qua unique index & trả danh sách trùng
+    const dupDb = new DatabaseSync(':memory:');
+    try {
+        dupDb.exec(`
+            CREATE TABLE NGUOI_DUNG (
+                username TEXT PRIMARY KEY,
+                password_hash TEXT NOT NULL,
+                password_salt TEXT NOT NULL,
+                role TEXT NOT NULL CHECK (role IN ('applicant', 'staff')),
+                full_name TEXT NOT NULL,
+                email TEXT NOT NULL,
+                phone TEXT,
+                unit TEXT,
+                created_at TEXT NOT NULL
+            ) STRICT;
+            INSERT INTO NGUOI_DUNG VALUES ('u_a', 'h', 's', 'applicant', 'A', 'dup@ueh.edu.vn', NULL, NULL, '2026-01-01T00:00:00.000Z');
+            INSERT INTO NGUOI_DUNG VALUES ('u_b', 'h', 's', 'applicant', 'B', '  DUP@UEH.EDU.VN ', NULL, NULL, '2026-01-02T00:00:00.000Z');
+        `);
+        const warnings = [];
+        const origWarn = console.warn;
+        console.warn = (...args) => warnings.push(args.join(' '));
+        let dupMig;
+        try {
+            dupMig = bookings.migrateUserAndVerificationSchema(dupDb);
+        } finally {
+            console.warn = origWarn;
+        }
+        assert.equal(dupMig.emailUniqueIndexCreated, false);
+        assert.equal(dupMig.duplicateEmails.length, 1);
+        assert.equal(dupMig.duplicateEmails[0].normalized_email, 'dup@ueh.edu.vn');
+        assert.ok(warnings.some(w => w.includes('dup@ueh.edu.vn')));
+    } finally {
+        dupDb.close();
+    }
+
+    // 11.7 Kiểm tra tĩnh giao diện Cán bộ trong public/search-room.js và public/navbar.js
+    const searchRoomSrc = readFileSync(path.join(__dirname, '..', 'public', 'search-room.js'), 'utf8');
+    const navbarSrc = readFileSync(path.join(__dirname, '..', 'public', 'navbar.js'), 'utf8');
+    assert.match(searchRoomSrc, /TITLE_STAFF\s*=\s*'Tra cứu phòng - Hệ thống mượn phòng học'/);
+    assert.match(searchRoomSrc, /H1_STAFF\s*=\s*'Tra cứu phòng'/);
+    assert.match(searchRoomSrc, /SUBTITLE_STAFF\s*=\s*'Chọn ngày và lọc theo Tòa, Tầng, Phòng, Sức chứa hoặc Ca sử dụng để tra cứu từng tiết\.'/);
+    assert.match(searchRoomSrc, /applyRolePageHeader/);
+    assert.match(navbarSrc, /P\. KHĐT-KT \(\$\{user\.username\}\)/);
+});
+
+test('12. Phase 11: Lọc email 3 lớp, đăng ký OTP 6 số, khóa sai 5 lần, resend cooldown/giới hạn & chặn POST /api/register cũ', async () => {
+    const db = bookings._db;
+    const prevWebhook = process.env.EMAIL_WEBHOOK_URL;
+    const prevSmtp = process.env.SMTP_HOST;
+
+    try {
+        // 12.1 Chặn email domain rác (yopmail.com, a.mailinator.com, example.com) với 400, không gọi otpMailer
+        for (const [idx, badEmail] of ['abc@yopmail.com', 'xyz@a.mailinator.com', 'demo@example.com'].entries()) {
+            const ip = `10.0.12.${idx + 1}`;
+            const cap = await getSolvedCaptcha(ip);
+            const beforeMailCount = sentOtpEmails.length;
+            const res = await inject({
+                method: 'POST',
+                url: '/api/register/request-otp',
+                ip,
+                body: {
+                    username: `p11_bad_${idx}`,
+                    password: 'Password123',
+                    fullName: 'Test Disposable',
+                    email: badEmail,
+                    ...cap
+                }
+            });
+            assert.equal(res.status, 400);
+            assert.equal(res.json.errorCode, 'DISPOSABLE_EMAIL');
+            assert.equal(sentOtpEmails.length, beforeMailCount, 'Không được gọi mailer khi domain rác');
+        }
+
+        // 12.2 Chặn domain không có MX (ENOTFOUND & ENODATA) với 400; lỗi ETIMEOUT thì fail-open vẫn gửi OTP
+        for (const [idx, errCode] of ['ENOTFOUND', 'ENODATA'].entries()) {
+            setTestDeps({
+                otpMailer: defaultMockMailer,
+                mxResolver: async () => { throw Object.assign(new Error(errCode), { code: errCode }); }
+            });
+            const ip = `10.0.12.${10 + idx}`;
+            const cap = await getSolvedCaptcha(ip);
+            const beforeMailCount = sentOtpEmails.length;
+            const res = await inject({
+                method: 'POST',
+                url: '/api/register/request-otp',
+                ip,
+                body: {
+                    username: `p11_nomx_${idx}`,
+                    password: 'Password123',
+                    fullName: 'Test No MX',
+                    email: `nomx${idx}@nonexistent-domain-et3260.vn`,
+                    ...cap
+                }
+            });
+            assert.equal(res.status, 400);
+            assert.equal(res.json.errorCode, 'MX_NOT_FOUND');
+            assert.equal(sentOtpEmails.length, beforeMailCount);
+        }
+
+        // ETIMEOUT -> fail-open và gửi OTP bình thường
+        setTestDeps({
+            otpMailer: defaultMockMailer,
+            mxResolver: async () => { throw Object.assign(new Error('timeout'), { code: 'ETIMEOUT' }); }
+        });
+        {
+            const ip = '10.0.12.20';
+            const cap = await getSolvedCaptcha(ip);
+            const beforeCount = sentOtpEmails.length;
+            const origWarn = console.warn;
+            console.warn = () => {};
+            let res;
+            try {
+                res = await inject({
+                    method: 'POST',
+                    url: '/api/register/request-otp',
+                    ip,
+                    body: {
+                        username: 'p11_failopen',
+                        password: 'Password123',
+                        fullName: 'Test FailOpen',
+                        email: 'failopen@ueh.edu.vn',
+                        ...cap
+                    }
+                });
+            } finally {
+                console.warn = origWarn;
+            }
+            assert.equal(res.status, 200);
+            assert.equal(sentOtpEmails.length, beforeCount + 1);
+            bookings.deleteVerificationById(res.json.verificationId);
+        }
+
+        // 12.3 Chưa cấu hình mail (không webhook, không SMTP, không mailerOverride) -> 503 và không để sót dòng rác
+        delete process.env.EMAIL_WEBHOOK_URL;
+        delete process.env.SMTP_HOST;
+        setTestDeps({ otpMailer: null, mxResolver: defaultMockMxResolver });
+        {
+            const ip = '10.0.12.21';
+            const cap = await getSolvedCaptcha(ip);
+            const res = await inject({
+                method: 'POST',
+                url: '/api/register/request-otp',
+                ip,
+                body: {
+                    username: 'p11_nomailcfg',
+                    password: 'Password123',
+                    fullName: 'Test No Mail Config',
+                    email: 'nomailcfg@ueh.edu.vn',
+                    ...cap
+                }
+            });
+            assert.equal(res.status, 503);
+            assert.equal(res.json.errorCode, 'MAIL_NOT_CONFIGURED');
+            const leftover = db.prepare("SELECT COUNT(*) AS c FROM EMAIL_VERIFICATION_CODES WHERE email = 'nomailcfg@ueh.edu.vn'").get().c;
+            assert.equal(leftover, 0, 'Không được để sót bản ghi chờ khi gửi mail thất bại');
+        }
+
+        // 12.4 Lỗi gửi mail ở request-otp -> 502, dọn sạch bản ghi chờ và cho phép thử lại ngay
+        let failOnce = true;
+        setTestDeps({
+            otpMailer: async mail => {
+                if (failOnce) {
+                    failOnce = false;
+                    return { ok: false, errorCode: 'SMTP_ERROR', error: 'Lỗi SMTP tạm thời' };
+                }
+                sentOtpEmails.push(mail);
+                return { ok: true };
+            },
+            mxResolver: defaultMockMxResolver
+        });
+        {
+            const ip = '10.0.12.22';
+            const cap1 = await getSolvedCaptcha(ip);
+            const resFail = await inject({
+                method: 'POST',
+                url: '/api/register/request-otp',
+                ip,
+                body: {
+                    username: 'p11_retry_ok',
+                    password: 'Password123',
+                    fullName: 'Nguyễn Văn Thử',
+                    email: 'retryok@ueh.edu.vn',
+                    ...cap1
+                }
+            });
+            assert.equal(resFail.status, 502);
+            const leftover = db.prepare("SELECT COUNT(*) AS c FROM EMAIL_VERIFICATION_CODES WHERE email = 'retryok@ueh.edu.vn'").get().c;
+            assert.equal(leftover, 0);
+
+            // Thử lại ngay -> thành công 200, KHÔNG trả otpCode, CHƯA có trong NGUOI_DUNG, payload_json KHÔNG chứa mật khẩu thô
+            const cap2 = await getSolvedCaptcha(ip);
+            const resOk = await inject({
+                method: 'POST',
+                url: '/api/register/request-otp',
+                ip,
+                body: {
+                    username: 'p11_retry_ok',
+                    password: 'SecretPassword999',
+                    fullName: 'Nguyễn Văn Thử',
+                    email: 'retryok@ueh.edu.vn',
+                    ...cap2
+                }
+            });
+            assert.equal(resOk.status, 200);
+            assert.equal(resOk.json.otpCode, undefined);
+            assert.ok(resOk.json.verificationId);
+            assert.equal(bookings.getUserByUsername('p11_retry_ok'), null, 'Chưa được tạo tài khoản trước khi verify OTP');
+
+            const verifRow = bookings.getVerificationById(resOk.json.verificationId, 'REGISTER');
+            assert.ok(verifRow);
+            assert.doesNotMatch(verifRow.payloadJson, /SecretPassword999/, 'payload_json tuyệt đối không chứa mật khẩu thô');
+
+            // 12.5 Nhập sai OTP 5 lần -> attempts tăng bền trong DB và lần 5 khóa phiên
+            const firstOtp = sentOtpEmails[sentOtpEmails.length - 1].otpCode;
+            const wrongOtp = firstOtp === '000000' ? '111111' : '000000';
+            for (let attempt = 1; attempt <= 5; attempt++) {
+                const wrongRes = await inject({
+                    method: 'POST',
+                    url: '/api/register/verify-otp',
+                    ip: '10.0.12.30',
+                    body: { verificationId: resOk.json.verificationId, otpCode: wrongOtp }
+                });
+                assert.equal(wrongRes.status, 400);
+                assert.equal(wrongRes.json.remainingAttempts, 5 - attempt);
+                assert.equal(wrongRes.json.locked, attempt === 5);
+                const afterRow = bookings.getVerificationById(resOk.json.verificationId, 'REGISTER');
+                assert.equal(afterRow.attempts, attempt, 'attempts phải được COMMIT bền vào DB');
+            }
+            // Lần 6 (dù gửi mã đúng) vẫn bị chặn 429 vì đã khóa
+            const lockedRes = await inject({
+                method: 'POST',
+                url: '/api/register/verify-otp',
+                ip: '10.0.12.30',
+                body: { verificationId: resOk.json.verificationId, otpCode: firstOtp }
+            });
+            assert.equal(lockedRes.status, 429);
+            assert.equal(lockedRes.json.locked, true);
+
+            // 12.6 resend-otp trong lúc cooldown 60s -> 429
+            const resendTooSoon = await inject({
+                method: 'POST',
+                url: '/api/register/resend-otp',
+                ip: '10.0.12.31',
+                body: { verificationId: resOk.json.verificationId }
+            });
+            assert.equal(resendTooSoon.status, 429);
+            assert.equal(resendTooSoon.json.errorCode, 'COOLDOWN');
+
+            // Qua cooldown nhưng mail resend lỗi -> 502, KHÔNG mất mã cũ và KHÔNG trừ lượt resend_count
+            db.prepare('UPDATE EMAIL_VERIFICATION_CODES SET resend_available_at = ? WHERE id = ?')
+                .run(new Date(Date.now() - 5000).toISOString(), resOk.json.verificationId);
+            setTestDeps({
+                otpMailer: async () => ({ ok: false, errorCode: 'SMTP_DOWN', error: 'Lỗi gửi lại' }),
+                mxResolver: defaultMockMxResolver
+            });
+            const resendMailErr = await inject({
+                method: 'POST',
+                url: '/api/register/resend-otp',
+                ip: '10.0.12.31',
+                body: { verificationId: resOk.json.verificationId }
+            });
+            assert.equal(resendMailErr.status, 502);
+            assert.equal(bookings.getVerificationById(resOk.json.verificationId, 'REGISTER').resendCount, 0);
+
+            // Bật lại mailer OK -> resend lần 1, 2, 3 thành công; attempts reset 0; mã cũ bị vô hiệu; lần 4 -> 429
+            setTestDeps({ otpMailer: defaultMockMailer, mxResolver: defaultMockMxResolver });
+            let latestOtp = firstOtp;
+            for (let r = 1; r <= 3; r++) {
+                db.prepare('UPDATE EMAIL_VERIFICATION_CODES SET resend_available_at = ? WHERE id = ?')
+                    .run(new Date(Date.now() - 5000).toISOString(), resOk.json.verificationId);
+                const rRes = await inject({
+                    method: 'POST',
+                    url: '/api/register/resend-otp',
+                    ip: '10.0.12.31',
+                    body: { verificationId: resOk.json.verificationId }
+                });
+                assert.equal(rRes.status, 200);
+                assert.equal(rRes.json.otpCode, undefined);
+                assert.equal(rRes.json.resendRemaining, 3 - r);
+                latestOtp = sentOtpEmails[sentOtpEmails.length - 1].otpCode;
+                const rowAfterResend = bookings.getVerificationById(resOk.json.verificationId, 'REGISTER');
+                assert.equal(rowAfterResend.attempts, 0, 'Resend phải reset attempts về 0');
+                assert.equal(rowAfterResend.resendCount, r);
+            }
+            // Lần resend thứ 4 -> 429 MAX_RESENDS
+            db.prepare('UPDATE EMAIL_VERIFICATION_CODES SET resend_available_at = ? WHERE id = ?')
+                .run(new Date(Date.now() - 5000).toISOString(), resOk.json.verificationId);
+            const resend4 = await inject({
+                method: 'POST',
+                url: '/api/register/resend-otp',
+                ip: '10.0.12.31',
+                body: { verificationId: resOk.json.verificationId }
+            });
+            assert.equal(resend4.status, 429);
+            assert.equal(resend4.json.errorCode, 'MAX_RESENDS');
+
+            // Mã cũ firstOtp (nếu khác latestOtp) không còn hợp lệ
+            if (firstOtp !== latestOtp) {
+                const oldOtpRes = await inject({
+                    method: 'POST',
+                    url: '/api/register/verify-otp',
+                    ip: '10.0.12.32',
+                    body: { verificationId: resOk.json.verificationId, otpCode: firstOtp }
+                });
+                assert.equal(oldOtpRes.status, 400);
+            }
+
+            // 12.7 OTP hết hạn -> 400 EXPIRED
+            db.prepare('UPDATE EMAIL_VERIFICATION_CODES SET expires_at = ? WHERE id = ?')
+                .run(new Date(Date.now() - 1000).toISOString(), resOk.json.verificationId);
+            const expiredRes = await inject({
+                method: 'POST',
+                url: '/api/register/verify-otp',
+                ip: '10.0.12.32',
+                body: { verificationId: resOk.json.verificationId, otpCode: latestOtp }
+            });
+            assert.equal(expiredRes.status, 400);
+            assert.equal(expiredRes.json.errorCode, 'EXPIRED');
+
+            // Khôi phục expires_at còn hạn -> verify OTP đúng -> 201, tạo user email_verified=1, replay bị 400, login thành công
+            db.prepare('UPDATE EMAIL_VERIFICATION_CODES SET expires_at = ? WHERE id = ?')
+                .run(new Date(Date.now() + 600000).toISOString(), resOk.json.verificationId);
+            const verifyOk = await inject({
+                method: 'POST',
+                url: '/api/register/verify-otp',
+                ip: '10.0.12.32',
+                body: { verificationId: resOk.json.verificationId, otpCode: latestOtp }
+            });
+            assert.equal(verifyOk.status, 201);
+            assert.equal(verifyOk.json.user.username, 'p11_retry_ok');
+            assert.equal(verifyOk.json.user.emailVerified, true);
+            assert.ok(verifyOk.json.user.emailVerifiedAt);
+
+            const consumedRow = bookings.getVerificationById(resOk.json.verificationId, 'REGISTER');
+            assert.ok(consumedRow.consumedAt, 'Phải đánh dấu consumed_at sau khi xác thực thành công');
+
+            const replayRes = await inject({
+                method: 'POST',
+                url: '/api/register/verify-otp',
+                ip: '10.0.12.32',
+                body: { verificationId: resOk.json.verificationId, otpCode: latestOtp }
+            });
+            assert.equal(replayRes.status, 400);
+            assert.equal(replayRes.json.errorCode, 'ALREADY_USED');
+
+            const loginOk = await login('p11_retry_ok', 'SecretPassword999', '10.0.12.32');
+            assert.equal(loginOk.status, 200);
+            assert.equal(loginOk.json.emailVerified, true);
+        }
+
+        // 12.8 Xung đột phát sinh muộn trước khi verify -> trả 409 và đánh dấu consumed_at
+        {
+            const ip = '10.0.12.40';
+            const cap = await getSolvedCaptcha(ip);
+            const reqRes = await inject({
+                method: 'POST',
+                url: '/api/register/request-otp',
+                ip,
+                body: {
+                    username: 'p11_race_a',
+                    password: 'Password123',
+                    fullName: 'Race A',
+                    email: 'race_conflict@ueh.edu.vn',
+                    ...cap
+                }
+            });
+            assert.equal(reqRes.status, 200);
+            const otpRace = sentOtpEmails[sentOtpEmails.length - 1].otpCode;
+
+            // Giả lập một tài khoản khác kịp chèn cùng email trước khi người này bấm xác nhận OTP
+            const directInsert = bookings.registerUser({
+                username: 'p11_race_b',
+                password: 'Password123',
+                fullName: 'Race B',
+                email: 'race_conflict@ueh.edu.vn',
+                emailVerified: 1
+            });
+            assert.ok(directInsert.user);
+
+            const verifyRace = await inject({
+                method: 'POST',
+                url: '/api/register/verify-otp',
+                ip,
+                body: { verificationId: reqRes.json.verificationId, otpCode: otpRace }
+            });
+            assert.equal(verifyRace.status, 409);
+            assert.ok(bookings.getVerificationById(reqRes.json.verificationId, 'REGISTER').consumedAt);
+        }
+
+        // 12.9 Kiểm tra tĩnh public/register.html và public/register.js
+        const regHtml = readFileSync(path.join(__dirname, '..', 'public', 'register.html'), 'utf8');
+        const regJs = readFileSync(path.join(__dirname, '..', 'public', 'register.js'), 'utf8');
+        assert.match(regHtml, /<form id="registerForm"[^>]*novalidate/);
+        assert.match(regHtml, /<form id="otpVerifyForm"[^>]*novalidate/);
+        assert.match(regHtml, /id="register-step-1"/);
+        assert.match(regHtml, /id="register-step-2"/);
+        assert.doesNotMatch(regJs, /\balert\s*\(/);
+    } finally {
+        if (prevWebhook === undefined) delete process.env.EMAIL_WEBHOOK_URL;
+        else process.env.EMAIL_WEBHOOK_URL = prevWebhook;
+        if (prevSmtp === undefined) delete process.env.SMTP_HOST;
+        else process.env.SMTP_HOST = prevSmtp;
+        resetTestDeps();
+        setTestDeps({ otpMailer: defaultMockMailer, mxResolver: defaultMockMxResolver });
+    }
+});
+
+test('13. Phase 12: Khóa email đã xác thực khi đặt phòng & Quên mật khẩu 2 bước OTP 6 số', async () => {
+    const db = bookings._db;
+    const prevWebhook = process.env.EMAIL_WEBHOOK_URL;
+    const prevSmtp = process.env.SMTP_HOST;
+
+    try {
+        // 13.1 Chặn tài khoản email_verified = 0 đặt phòng -> 403 EMAIL_NOT_VERIFIED, không tạo đơn & không đẩy outbox
+        const unverifiedInsert = bookings.registerUser({
+            username: 'p12_unverified',
+            password: 'Password123',
+            fullName: 'Người chưa xác thực',
+            email: 'p12_unverified@ueh.edu.vn',
+            phone: '0901112233',
+            unit: 'Khoa CNTT',
+            emailVerified: 0
+        });
+        assert.ok(unverifiedInsert.user);
+        assert.equal(unverifiedInsert.user.emailVerified, false);
+
+        const unvLogin = await login('p12_unverified', 'Password123', '10.0.13.1');
+        assert.equal(unvLogin.status, 200);
+        assert.equal(unvLogin.json.emailVerified, false);
+
+        const optRes = await inject({ method: 'GET', url: '/api/booking-options', cookie: unvLogin.cookie, ip: '10.0.13.1' });
+        const freeFrames = optRes.json.frames.filter(
+            f => f.roomCode.startsWith('B1-') && f.slotCode === 'CA_SANG' && f.status === 'TRONG' && !f.reserved && !f.expired && f.date <= optRes.json.singleNearMaxDate
+        );
+        assert.ok(freeFrames.length >= 2, 'Phải có ít nhất 2 khung trống ở B1');
+
+        // Dọn outbox cũ
+        while (bookings.claimReviewEmail()) { /* drain */ }
+
+        const capUnv = await getSolvedCaptcha('10.0.13.1');
+        const unvBookRes = await inject({
+            method: 'POST',
+            url: '/api/bookings',
+            cookie: unvLogin.cookie,
+            ip: '10.0.13.1',
+            body: {
+                fullName: 'Người chưa xác thực',
+                phone: '0901112233',
+                email: 'p12_unverified@ueh.edu.vn',
+                unit: 'Khoa CNTT',
+                purpose: 'Thử đặt phòng khi chưa xác thực email',
+                roomCode: freeFrames[0].roomCode,
+                date: freeFrames[0].date,
+                slotCode: freeFrames[0].slotCode,
+                periodCodes: ['T01'],
+                ...capUnv
+            }
+        });
+        assert.equal(unvBookRes.status, 403);
+        assert.equal(unvBookRes.json.errorCode, 'EMAIL_NOT_VERIFIED');
+        assert.equal(unvBookRes.json.error, bookings.MSG_EMAIL_NOT_VERIFIED);
+        assert.equal(bookings.ordersForUser.all('p12_unverified').length, 0);
+        assert.equal(bookings.claimReviewEmail(), undefined);
+
+        // 13.2 Chống giả mạo contact_email khi đặt phòng: gửi 'gia_mao@example.com' -> vẫn lưu đúng email trong NGUOI_DUNG
+        const { verifyRes: regVerified } = await registerUserViaOtp({
+            username: 'p12_verified_a',
+            password: 'Password123',
+            fullName: 'Nguyễn Xác Thực A',
+            email: 'p12_verified_a@ueh.edu.vn',
+            phone: '0902223344',
+            unit: 'Khoa CNTT'
+        }, '10.0.13.2');
+        assert.equal(regVerified.status, 201);
+        const verLoginA = await login('p12_verified_a', 'Password123', '10.0.13.2');
+        assert.equal(verLoginA.status, 200);
+
+        const capSpoof = await getSolvedCaptcha('10.0.13.2');
+        const spoofBookRes = await inject({
+            method: 'POST',
+            url: '/api/bookings',
+            cookie: verLoginA.cookie,
+            ip: '10.0.13.2',
+            body: {
+                fullName: 'Nguyễn Xác Thực A',
+                phone: '0902223344',
+                email: 'gia_mao@example.com',
+                unit: 'Khoa CNTT',
+                purpose: 'Kiểm thử chống giả mạo email',
+                roomCode: freeFrames[0].roomCode,
+                date: freeFrames[0].date,
+                slotCode: freeFrames[0].slotCode,
+                periodCodes: ['T01'],
+                ...capSpoof
+            }
+        });
+        assert.equal(spoofBookRes.status, 201);
+        assert.equal(spoofBookRes.json.order.email, 'p12_verified_a@ueh.edu.vn');
+        const spoofMail = bookings.claimReviewEmail();
+        assert.ok(spoofMail);
+        assert.equal(spoofMail.recipient, 'p12_verified_a@ueh.edu.vn');
+
+        // 13.3 Gọi đặt phòng KHÔNG truyền trường email trong body -> vẫn tạo đơn 201 dùng email từ DB
+        const { verifyRes: regVerifiedB } = await registerUserViaOtp({
+            username: 'p12_verified_b',
+            password: 'Password123',
+            fullName: 'Trần Xác Thực B',
+            email: 'p12_verified_b@ueh.edu.vn',
+            phone: '0903334455',
+            unit: 'Khoa CNTT'
+        }, '10.0.13.3');
+        assert.equal(regVerifiedB.status, 201);
+        const verLoginB = await login('p12_verified_b', 'Password123', '10.0.13.3');
+
+        const capNoEmail = await getSolvedCaptcha('10.0.13.3');
+        const noEmailBookRes = await inject({
+            method: 'POST',
+            url: '/api/bookings',
+            cookie: verLoginB.cookie,
+            ip: '10.0.13.3',
+            body: {
+                fullName: 'Trần Xác Thực B',
+                phone: '0903334455',
+                unit: 'Khoa CNTT',
+                purpose: 'Đặt phòng không gửi email trong body',
+                roomCode: freeFrames[1].roomCode,
+                date: freeFrames[1].date,
+                slotCode: freeFrames[1].slotCode,
+                periodCodes: ['T02'],
+                ...capNoEmail
+            }
+        });
+        assert.equal(noEmailBookRes.status, 201);
+        assert.equal(noEmailBookRes.json.order.email, 'p12_verified_b@ueh.edu.vn');
+
+        // 13.4 Khóa đường tắt POST /api/forgot-password cũ -> luôn trả 400
+        const legacyForgot = await inject({
+            method: 'POST',
+            url: '/api/forgot-password',
+            ip: '10.0.13.4',
+            body: { username: 'p12_unverified', email: 'p12_unverified@ueh.edu.vn', newPassword: 'NewPassword123' }
+        });
+        assert.equal(legacyForgot.status, 400);
+
+        // 13.5 POST /api/forgot-password/request-otp: sai username hoặc sai email -> cùng 400 thông báo gộp, không gọi mailer
+        const beforeWrongMail = sentOtpEmails.length;
+        for (const [idx, pair] of [
+            { username: 'khong_ton_tai', email: 'p12_unverified@ueh.edu.vn' },
+            { username: 'p12_unverified', email: 'sai_email@ueh.edu.vn' }
+        ].entries()) {
+            const cap = await getSolvedCaptcha(`10.0.13.${10 + idx}`);
+            const r = await inject({
+                method: 'POST',
+                url: '/api/forgot-password/request-otp',
+                ip: `10.0.13.${10 + idx}`,
+                body: { ...pair, ...cap }
+            });
+            assert.equal(r.status, 400);
+            assert.equal(r.json.error, 'Tên đăng nhập hoặc email không khớp với tài khoản đã đăng ký.');
+        }
+        assert.equal(sentOtpEmails.length, beforeWrongMail);
+
+        // Thiếu cấu hình mail -> 503 và không để sót dòng rác
+        delete process.env.EMAIL_WEBHOOK_URL;
+        delete process.env.SMTP_HOST;
+        setTestDeps({ otpMailer: null, mxResolver: defaultMockMxResolver });
+        {
+            const cap = await getSolvedCaptcha('10.0.13.15');
+            const r503 = await inject({
+                method: 'POST',
+                url: '/api/forgot-password/request-otp',
+                ip: '10.0.13.15',
+                body: { username: 'p12_unverified', email: 'p12_unverified@ueh.edu.vn', ...cap }
+            });
+            assert.equal(r503.status, 503);
+            assert.equal(r503.json.errorCode, 'MAIL_NOT_CONFIGURED');
+            const leftover = db.prepare("SELECT COUNT(*) AS c FROM EMAIL_VERIFICATION_CODES WHERE email = 'p12_unverified@ueh.edu.vn' AND purpose = 'RESET_PASSWORD'").get().c;
+            assert.equal(leftover, 0);
+        }
+
+        // Gửi mail lỗi -> 502 và xóa bản ghi chờ
+        setTestDeps({
+            otpMailer: async () => ({ ok: false, errorCode: 'SMTP_ERR', error: 'Lỗi SMTP' }),
+            mxResolver: defaultMockMxResolver
+        });
+        {
+            const cap = await getSolvedCaptcha('10.0.13.16');
+            const r502 = await inject({
+                method: 'POST',
+                url: '/api/forgot-password/request-otp',
+                ip: '10.0.13.16',
+                body: { username: 'p12_unverified', email: 'p12_unverified@ueh.edu.vn', ...cap }
+            });
+            assert.equal(r502.status, 502);
+            const leftover = db.prepare("SELECT COUNT(*) AS c FROM EMAIL_VERIFICATION_CODES WHERE email = 'p12_unverified@ueh.edu.vn' AND purpose = 'RESET_PASSWORD'").get().c;
+            assert.equal(leftover, 0);
+        }
+
+        // Bật lại mailer OK -> mở 2 phiên đăng nhập đồng thời cho p12_unverified rồi chạy luồng reset OTP
+        setTestDeps({ otpMailer: defaultMockMailer, mxResolver: defaultMockMxResolver });
+        const sessA = await login('p12_unverified', 'Password123', '10.0.13.17');
+        const sessB = await login('p12_unverified', 'Password123', '10.0.13.18');
+        assert.equal(sessA.status, 200);
+        assert.equal(sessB.status, 200);
+
+        const capResetReq = await getSolvedCaptcha('10.0.13.20');
+        const resetReqRes = await inject({
+            method: 'POST',
+            url: '/api/forgot-password/request-otp',
+            ip: '10.0.13.20',
+            body: { username: 'p12_unverified', email: 'p12_unverified@ueh.edu.vn', ...capResetReq }
+        });
+        assert.equal(resetReqRes.status, 200);
+        assert.equal(resetReqRes.json.otpCode, undefined);
+        const resetVerifId = resetReqRes.json.verificationId;
+        const resetRow = bookings.getVerificationById(resetVerifId, 'RESET_PASSWORD');
+        assert.ok(resetRow);
+        assert.equal(resetRow.payloadJson, JSON.stringify({ username: 'p12_unverified' }));
+        const firstResetOtp = sentOtpEmails[sentOtpEmails.length - 1].otpCode;
+
+        // 13.6 Cách ly purpose: dùng verificationId RESET_PASSWORD gọi vào /api/register/* -> 404 (và ngược lại)
+        const crossRegVerify = await inject({
+            method: 'POST',
+            url: '/api/register/verify-otp',
+            ip: '10.0.13.21',
+            body: { verificationId: resetVerifId, otpCode: firstResetOtp }
+        });
+        assert.equal(crossRegVerify.status, 404);
+        const crossRegResend = await inject({
+            method: 'POST',
+            url: '/api/register/resend-otp',
+            ip: '10.0.13.21',
+            body: { verificationId: resetVerifId }
+        });
+        assert.equal(crossRegResend.status, 404);
+
+        const capTmpReg = await getSolvedCaptcha('10.0.13.22');
+        const tmpRegReq = await inject({
+            method: 'POST',
+            url: '/api/register/request-otp',
+            ip: '10.0.13.22',
+            body: { username: 'p12_cross_tmp', password: 'Password123', fullName: 'Cross', email: 'p12_cross@ueh.edu.vn', ...capTmpReg }
+        });
+        assert.equal(tmpRegReq.status, 200);
+        const crossResetVerify = await inject({
+            method: 'POST',
+            url: '/api/forgot-password/verify-otp',
+            ip: '10.0.13.22',
+            body: { verificationId: tmpRegReq.json.verificationId, otpCode: '123456', newPassword: 'NewPassword123' }
+        });
+        assert.equal(crossResetVerify.status, 404);
+        const crossResetResend = await inject({
+            method: 'POST',
+            url: '/api/forgot-password/resend-otp',
+            ip: '10.0.13.22',
+            body: { verificationId: tmpRegReq.json.verificationId }
+        });
+        assert.equal(crossResetResend.status, 404);
+        bookings.deleteVerificationById(tmpRegReq.json.verificationId);
+
+        // 13.7 Validate mật khẩu mới yếu trước khi kiểm OTP -> 400 và attempts vẫn = 0
+        const weakPassRes = await inject({
+            method: 'POST',
+            url: '/api/forgot-password/verify-otp',
+            ip: '10.0.13.23',
+            body: { verificationId: resetVerifId, otpCode: '000000', newPassword: 'abc' }
+        });
+        assert.equal(weakPassRes.status, 400);
+        assert.equal(bookings.getVerificationById(resetVerifId, 'RESET_PASSWORD').attempts, 0);
+
+        // 13.8 Nhập sai OTP 5 lần -> lưu bền attempts và lần 5 khóa phiên
+        const wrongResetOtp = firstResetOtp === '000000' ? '111111' : '000000';
+        for (let attempt = 1; attempt <= 5; attempt++) {
+            const wRes = await inject({
+                method: 'POST',
+                url: '/api/forgot-password/verify-otp',
+                ip: '10.0.13.24',
+                body: { verificationId: resetVerifId, otpCode: wrongResetOtp, newPassword: 'NewPassword789' }
+            });
+            assert.equal(wRes.status, 400);
+            assert.equal(wRes.json.remainingAttempts, 5 - attempt);
+            assert.equal(wRes.json.locked, attempt === 5);
+            assert.equal(bookings.getVerificationById(resetVerifId, 'RESET_PASSWORD').attempts, attempt);
+        }
+        const lockedResetRes = await inject({
+            method: 'POST',
+            url: '/api/forgot-password/verify-otp',
+            ip: '10.0.13.24',
+            body: { verificationId: resetVerifId, otpCode: firstResetOtp, newPassword: 'NewPassword789' }
+        });
+        assert.equal(lockedResetRes.status, 429);
+        assert.equal(lockedResetRes.json.locked, true);
+
+        // 13.9 resend-otp: cooldown 60s -> 429; gửi lỗi không mất mã/không trừ lượt; qua cooldown gửi 3 lần OK, lần 4 -> 429
+        const resetResendSoon = await inject({
+            method: 'POST',
+            url: '/api/forgot-password/resend-otp',
+            ip: '10.0.13.25',
+            body: { verificationId: resetVerifId }
+        });
+        assert.equal(resetResendSoon.status, 429);
+        assert.equal(resetResendSoon.json.errorCode, 'COOLDOWN');
+
+        db.prepare('UPDATE EMAIL_VERIFICATION_CODES SET resend_available_at = ? WHERE id = ?')
+            .run(new Date(Date.now() - 5000).toISOString(), resetVerifId);
+        setTestDeps({
+            otpMailer: async () => ({ ok: false, errorCode: 'SMTP_DOWN', error: 'Lỗi tạm thời' }),
+            mxResolver: defaultMockMxResolver
+        });
+        const resetResendFail = await inject({
+            method: 'POST',
+            url: '/api/forgot-password/resend-otp',
+            ip: '10.0.13.25',
+            body: { verificationId: resetVerifId }
+        });
+        assert.equal(resetResendFail.status, 502);
+        assert.equal(bookings.getVerificationById(resetVerifId, 'RESET_PASSWORD').resendCount, 0);
+
+        setTestDeps({ otpMailer: defaultMockMailer, mxResolver: defaultMockMxResolver });
+        let latestResetOtp = firstResetOtp;
+        for (let r = 1; r <= 3; r++) {
+            db.prepare('UPDATE EMAIL_VERIFICATION_CODES SET resend_available_at = ? WHERE id = ?')
+                .run(new Date(Date.now() - 5000).toISOString(), resetVerifId);
+            const rRes = await inject({
+                method: 'POST',
+                url: '/api/forgot-password/resend-otp',
+                ip: '10.0.13.25',
+                body: { verificationId: resetVerifId }
+            });
+            assert.equal(rRes.status, 200);
+            assert.equal(rRes.json.otpCode, undefined);
+            assert.equal(rRes.json.resendRemaining, 3 - r);
+            latestResetOtp = sentOtpEmails[sentOtpEmails.length - 1].otpCode;
+            assert.equal(bookings.getVerificationById(resetVerifId, 'RESET_PASSWORD').attempts, 0);
+        }
+        db.prepare('UPDATE EMAIL_VERIFICATION_CODES SET resend_available_at = ? WHERE id = ?')
+            .run(new Date(Date.now() - 5000).toISOString(), resetVerifId);
+        const resetResend4 = await inject({
+            method: 'POST',
+            url: '/api/forgot-password/resend-otp',
+            ip: '10.0.13.25',
+            body: { verificationId: resetVerifId }
+        });
+        assert.equal(resetResend4.status, 429);
+        assert.equal(resetResend4.json.errorCode, 'MAX_RESENDS');
+
+        // 13.10 OTP hết hạn -> 400 EXPIRED
+        db.prepare('UPDATE EMAIL_VERIFICATION_CODES SET expires_at = ? WHERE id = ?')
+            .run(new Date(Date.now() - 1000).toISOString(), resetVerifId);
+        const expiredReset = await inject({
+            method: 'POST',
+            url: '/api/forgot-password/verify-otp',
+            ip: '10.0.13.26',
+            body: { verificationId: resetVerifId, otpCode: latestResetOtp, newPassword: 'NewPassword789' }
+        });
+        assert.equal(expiredReset.status, 400);
+        assert.equal(expiredReset.json.errorCode, 'EXPIRED');
+
+        // 13.11 Đổi mật khẩu thành công -> thu hồi CẢ 2 phiên cũ (cookieA & cookieB), tự kích hoạt email_verified = 1, replay bị 400
+        db.prepare('UPDATE EMAIL_VERIFICATION_CODES SET expires_at = ? WHERE id = ?')
+            .run(new Date(Date.now() + 600000).toISOString(), resetVerifId);
+        const resetOk = await inject({
+            method: 'POST',
+            url: '/api/forgot-password/verify-otp',
+            cookie: sessA.cookie,
+            ip: '10.0.13.26',
+            body: { verificationId: resetVerifId, otpCode: latestResetOtp, newPassword: 'NewPassword789', confirmPassword: 'NewPassword789' }
+        });
+        assert.equal(resetOk.status, 200);
+        assert.ok(bookings.getVerificationById(resetVerifId, 'RESET_PASSWORD').consumedAt);
+
+        // Replay bị 400
+        const resetReplay = await inject({
+            method: 'POST',
+            url: '/api/forgot-password/verify-otp',
+            ip: '10.0.13.26',
+            body: { verificationId: resetVerifId, otpCode: latestResetOtp, newPassword: 'AnotherPassword999' }
+        });
+        assert.equal(resetReplay.status, 400);
+        assert.equal(resetReplay.json.errorCode, 'ALREADY_USED');
+
+        // Cả 2 phiên cũ đều bị thu hồi (401)
+        const checkA = await inject({ method: 'GET', url: '/api/session', cookie: sessA.cookie, ip: '10.0.13.26' });
+        const checkB = await inject({ method: 'GET', url: '/api/session', cookie: sessB.cookie, ip: '10.0.13.26' });
+        assert.equal(checkA.status, 401);
+        assert.equal(checkB.status, 401);
+
+        // Mật khẩu cũ -> 401; mật khẩu mới -> 200 và emailVerified đã tự kích hoạt thành true!
+        const oldLogin = await login('p12_unverified', 'Password123', '10.0.13.27');
+        assert.equal(oldLogin.status, 401);
+        const newLogin = await login('p12_unverified', 'NewPassword789', '10.0.13.27');
+        assert.equal(newLogin.status, 200);
+        assert.equal(newLogin.json.emailVerified, true);
+
+        // 13.12 Kiểm tra tĩnh giao diện Phase 12
+        const searchHtml = readFileSync(path.join(__dirname, '..', 'public', 'search-room.html'), 'utf8');
+        const forgotHtml = readFileSync(path.join(__dirname, '..', 'public', 'forgot-password.html'), 'utf8');
+        const forgotJs = readFileSync(path.join(__dirname, '..', 'public', 'forgot-password.js'), 'utf8');
+        assert.match(searchHtml, /id="qb-email"[^>]*readonly/);
+        assert.match(searchHtml, /Email đã xác thực của tài khoản/);
+        assert.match(forgotHtml, /<form id="forgotPasswordForm"[^>]*novalidate/);
+        assert.match(forgotHtml, /<form id="forgotVerifyForm"[^>]*novalidate/);
+        assert.match(forgotHtml, /id="forgot-step-1"/);
+        assert.match(forgotHtml, /id="forgot-step-2"/);
+        assert.doesNotMatch(forgotJs, /\balert\s*\(/);
+    } finally {
+        if (prevWebhook === undefined) delete process.env.EMAIL_WEBHOOK_URL;
+        else process.env.EMAIL_WEBHOOK_URL = prevWebhook;
+        if (prevSmtp === undefined) delete process.env.SMTP_HOST;
+        else process.env.SMTP_HOST = prevSmtp;
+        resetTestDeps();
+        setTestDeps({ otpMailer: defaultMockMailer, mxResolver: defaultMockMxResolver });
+    }
+});
+
+test('14. Phase 12.5: Canonical Gmail, email trường HUST/UEH, allowlist, gợi ý typo, rate limit IP & Google Auth', async () => {
+    const prevAllowed = process.env.REGISTER_ALLOWED_DOMAINS;
+    const prevGoogleClient = process.env.GOOGLE_CLIENT_ID;
+
+    try {
+        // 14.1 canonicalizeEmail: Gmail chuẩn hóa dấu chấm/+tag/googlemail; email trường GIỮ NGUYÊN dấu chấm
+        assert.equal(
+            emailVerif.canonicalizeEmail('V.I.CuongDe6677+test@googlemail.com'),
+            'vicuongde6677@gmail.com'
+        );
+        assert.notEqual(
+            emailVerif.canonicalizeEmail('an.nv233314@sis.hust.edu.vn'),
+            emailVerif.canonicalizeEmail('annv233314@sis.hust.edu.vn')
+        );
+        assert.equal(emailVerif.canonicalizeEmail('  An.NV233314@SIS.HUST.EDU.VN '), 'an.nv233314@sis.hust.edu.vn');
+
+        // 14.2 classifyEmailDomain
+        assert.equal(emailVerif.classifyEmailDomain('an.nv233314@sis.hust.edu.vn').code, 'HUST_SIS');
+        assert.equal(emailVerif.classifyEmailDomain('sinhvien@ueh.edu.vn').code, 'UEH');
+        assert.equal(emailVerif.classifyEmailDomain('abcdef@gmail.com').code, 'GOOGLE_GMAIL');
+        assert.equal(emailVerif.classifyEmailDomain('user@outlook.com').code, 'OTHER');
+
+        // 14.3 Đăng ký OTP thành công bằng @sis.hust.edu.vn (có dấu chấm) và @ueh.edu.vn khi mở
+        delete process.env.REGISTER_ALLOWED_DOMAINS;
+        const { verifyRes: hustReg } = await registerUserViaOtp({
+            username: 'sv_hust_01',
+            password: 'Password123',
+            fullName: 'Nguyễn Văn HUST',
+            email: 'an.nv233314@sis.hust.edu.vn'
+        }, '10.0.14.1');
+        assert.equal(hustReg.status, 201);
+        assert.equal(hustReg.json.user.email, 'an.nv233314@sis.hust.edu.vn');
+
+        // Địa chỉ không có dấu chấm trên @sis.hust.edu.vn là hộp thư khác -> vẫn đăng ký được
+        const { verifyRes: hustReg2 } = await registerUserViaOtp({
+            username: 'sv_hust_02',
+            password: 'Password123',
+            fullName: 'Nguyễn Văn HUST 2',
+            email: 'annv233314@sis.hust.edu.vn'
+        }, '10.0.14.2');
+        assert.equal(hustReg2.status, 201);
+
+        // 14.4 Khi bật REGISTER_ALLOWED_DOMAINS=sis.hust.edu.vn,ueh.edu.vn
+        process.env.REGISTER_ALLOWED_DOMAINS = 'sis.hust.edu.vn, ueh.edu.vn';
+        const { verifyRes: uehAllowReg } = await registerUserViaOtp({
+            username: 'sv_ueh_allow',
+            password: 'Password123',
+            fullName: 'Sinh viên UEH',
+            email: 'sv.allow@ueh.edu.vn'
+        }, '10.0.14.3');
+        assert.equal(uehAllowReg.status, 201);
+
+        for (const [idx, blockedMail] of ['user123456@yahoo.com', 'user123456@gmail.com'].entries()) {
+            const cap = await getSolvedCaptcha(`10.0.14.${10 + idx}`);
+            const r = await inject({
+                method: 'POST',
+                url: '/api/register/request-otp',
+                ip: `10.0.14.${10 + idx}`,
+                body: { username: `p125_notallow_${idx}`, password: 'Password123', fullName: 'A', email: blockedMail, ...cap }
+            });
+            assert.equal(r.status, 400);
+            assert.equal(r.json.errorCode, 'DOMAIN_NOT_ALLOWED');
+        }
+
+        // Google Auth với email mới @gmail.com khi allowlist chỉ cho phép trường -> 400 DOMAIN_NOT_ALLOWED
+        setTestDeps({
+            otpMailer: defaultMockMailer,
+            mxResolver: defaultMockMxResolver,
+            googleTokenVerifier: async () => ({
+                ok: true,
+                profile: {
+                    sub: 'google-sub-blocked-domain',
+                    email: 'newgoogleuser@gmail.com',
+                    canonicalEmail: 'newgoogleuser@gmail.com',
+                    fullName: 'New Google User'
+                }
+            })
+        });
+        const gBlocked = await inject({
+            method: 'POST',
+            url: '/api/auth/google',
+            ip: '10.0.14.12',
+            body: { credential: 'a.b.c' }
+        });
+        assert.equal(gBlocked.status, 400);
+        assert.equal(gBlocked.json.errorCode, 'DOMAIN_NOT_ALLOWED');
+
+        // Nhưng đăng nhập tài khoản cũ đã tồn tại vẫn hoạt động
+        const oldLoginStillWorks = await login('demo01', 'Demo3260!', '10.0.14.12');
+        assert.equal(oldLoginStillWorks.status, 200);
+
+        // Mở lại REGISTER_ALLOWED_DOMAINS
+        delete process.env.REGISTER_ALLOWED_DOMAINS;
+
+        // 14.5 Chặn trùng bí danh Gmail & chặn lách cooldown 60s qua biến thể dấu chấm / +tag
+        const { verifyRes: gmailReg } = await registerUserViaOtp({
+            username: 'sv_gmail_orig',
+            password: 'Password123',
+            fullName: 'Gmail Gốc',
+            email: 'nguoi.test@gmail.com'
+        }, '10.0.14.15');
+        assert.equal(gmailReg.status, 201);
+
+        for (const [idx, aliasEmail] of ['nguoitest+2@gmail.com', 'nguoitest@googlemail.com'].entries()) {
+            const cap = await getSolvedCaptcha(`10.0.14.${16 + idx}`);
+            const dupAlias = await inject({
+                method: 'POST',
+                url: '/api/register/request-otp',
+                ip: `10.0.14.${16 + idx}`,
+                body: { username: `sv_gmail_alias_${idx}`, password: 'Password123', fullName: 'Alias', email: aliasEmail, ...cap }
+            });
+            assert.equal(dupAlias.status, 409);
+        }
+
+        // Chặn lách cooldown 60s bằng biến thể +tag / dấu chấm
+        const capCd1 = await getSolvedCaptcha('10.0.14.20');
+        const reqCd1 = await inject({
+            method: 'POST',
+            url: '/api/register/request-otp',
+            ip: '10.0.14.20',
+            body: { username: 'sv_cd_canon1', password: 'Password123', fullName: 'CD 1', email: 'cooldown.user@gmail.com', ...capCd1 }
+        });
+        assert.equal(reqCd1.status, 200);
+
+        const capCd2 = await getSolvedCaptcha('10.0.14.21');
+        const reqCd2 = await inject({
+            method: 'POST',
+            url: '/api/register/request-otp',
+            ip: '10.0.14.21',
+            body: { username: 'sv_cd_canon2', password: 'Password123', fullName: 'CD 2', email: 'cooldownuser+bypass@gmail.com', ...capCd2 }
+        });
+        assert.equal(reqCd2.status, 429);
+        bookings.deleteVerificationById(reqCd1.json.verificationId);
+
+        // 14.6 Chặn yomail.com, gợi ý typo cho cả 3 loại domain & chặn Gmail sai local-part (không gọi mailer)
+        const mailCountBeforeChecks = sentOtpEmails.length;
+        {
+            const cap = await getSolvedCaptcha('10.0.14.25');
+            const yomailRes = await inject({
+                method: 'POST',
+                url: '/api/register/request-otp',
+                ip: '10.0.14.25',
+                body: { username: 'sv_yomail', password: 'Password123', fullName: 'Yo', email: 'abc12345@yomail.com', ...cap }
+            });
+            assert.equal(yomailRes.status, 400);
+            assert.equal(yomailRes.json.errorCode, 'DISPOSABLE_EMAIL');
+        }
+
+        for (const [idx, [bad, expectedSuggested]] of [
+            ['abc1234@gmial.com', 'abc1234@gmail.com'],
+            ['an.nv@sis.hut.edu.vn', 'an.nv@sis.hust.edu.vn'],
+            ['sv@ueh.ed.vn', 'sv@ueh.edu.vn']
+        ].entries()) {
+            const cap = await getSolvedCaptcha(`10.0.14.${26 + idx}`);
+            const typoRes = await inject({
+                method: 'POST',
+                url: '/api/register/request-otp',
+                ip: `10.0.14.${26 + idx}`,
+                body: { username: `sv_typo_${idx}`, password: 'Password123', fullName: 'Typo', email: bad, ...cap }
+            });
+            assert.equal(typoRes.status, 400);
+            assert.equal(typoRes.json.errorCode, 'EMAIL_TYPO');
+            assert.equal(typoRes.json.suggestedEmail, expectedSuggested);
+        }
+
+        for (const [idx, badGmail] of ['ab@gmail.com', 'a..bcd@gmail.com'].entries()) {
+            const cap = await getSolvedCaptcha(`10.0.14.${30 + idx}`);
+            const badGmailRes = await inject({
+                method: 'POST',
+                url: '/api/register/request-otp',
+                ip: `10.0.14.${30 + idx}`,
+                body: { username: `sv_badgm_${idx}`, password: 'Password123', fullName: 'BadGM', email: badGmail, ...cap }
+            });
+            assert.equal(badGmailRes.status, 400);
+            assert.equal(badGmailRes.json.errorCode, 'INVALID_GMAIL_FORMAT');
+        }
+        assert.equal(sentOtpEmails.length, mailCountBeforeChecks, 'Không được gọi mailer khi bị chặn ở Lớp 1');
+
+        // 14.7 Rate limit IP cho request-otp: 10 req / 15 phút -> request thứ 11 trả 429
+        const rlIp = '10.0.14.99';
+        for (let i = 0; i < 10; i++) {
+            const r = await inject({
+                method: 'POST',
+                url: '/api/register/request-otp',
+                ip: rlIp,
+                body: { captchaId: 'bad', captchaCode: 'bad' }
+            });
+            assert.equal(r.status, 400);
+        }
+        const r11 = await inject({
+            method: 'POST',
+            url: '/api/register/request-otp',
+            ip: rlIp,
+            body: { captchaId: 'bad', captchaCode: 'bad' }
+        });
+        assert.equal(r11.status, 429);
+
+        // 14.8 GET /api/auth/config
+        delete process.env.GOOGLE_CLIENT_ID;
+        let cfgRes = await inject({ method: 'GET', url: '/api/auth/config', ip: '10.0.14.40' });
+        assert.equal(cfgRes.status, 200);
+        assert.equal(cfgRes.json.googleAuthEnabled, false);
+        assert.equal(cfgRes.json.domainRestrictionEnabled, false);
+
+        process.env.GOOGLE_CLIENT_ID = 'test-client-id.apps.googleusercontent.com';
+        process.env.REGISTER_ALLOWED_DOMAINS = 'sis.hust.edu.vn,ueh.edu.vn';
+        cfgRes = await inject({ method: 'GET', url: '/api/auth/config', ip: '10.0.14.40' });
+        assert.equal(cfgRes.json.googleAuthEnabled, true);
+        assert.equal(cfgRes.json.googleClientId, 'test-client-id.apps.googleusercontent.com');
+        assert.equal(cfgRes.json.domainRestrictionEnabled, true);
+        assert.deepEqual(cfgRes.json.allowedEmailDomains, ['sis.hust.edu.vn', 'ueh.edu.vn']);
+        delete process.env.REGISTER_ALLOWED_DOMAINS;
+
+        // 14.9 Luồng Google Auth đầy đủ
+        // Token sai / email_verified=false / sai aud qua verifyGoogleIdToken trực tiếp
+        const badAud = await emailVerif.verifyGoogleIdToken('a.b.c', {
+            expectedClientId: 'expected-client',
+            fetchImpl: async () => ({ ok: true, json: async () => ({ aud: 'wrong-client', iss: 'https://accounts.google.com', email_verified: 'true', exp: Math.floor(Date.now() / 1000) + 300, sub: 's1', email: 'gooduser@gmail.com' }) })
+        });
+        assert.equal(badAud.ok, false);
+        assert.equal(badAud.status, 401);
+
+        const unverifiedGoogle = await emailVerif.verifyGoogleIdToken('a.b.c', {
+            expectedClientId: 'expected-client',
+            fetchImpl: async () => ({ ok: true, json: async () => ({ aud: 'expected-client', iss: 'https://accounts.google.com', email_verified: 'false', exp: Math.floor(Date.now() / 1000) + 300, sub: 's1', email: 'gooduser@gmail.com' }) })
+        });
+        assert.equal(unverifiedGoogle.ok, false);
+        assert.equal(unverifiedGoogle.status, 401);
+
+        // Google account mới -> COMPLETE_SIGNUP + googleSignupToken (chưa ghi NGUOI_DUNG)
+        setTestDeps({
+            otpMailer: defaultMockMailer,
+            mxResolver: defaultMockMxResolver,
+            googleTokenVerifier: async () => ({
+                ok: true,
+                profile: {
+                    sub: 'google-sub-1001',
+                    email: 'nguyenvan.google@gmail.com',
+                    canonicalEmail: 'nguyenvangoogle@gmail.com',
+                    fullName: 'Nguyễn Văn Google'
+                }
+            })
+        });
+        const gNewRes = await inject({ method: 'POST', url: '/api/auth/google', ip: '10.0.14.50', body: { credential: 'x.y.z' } });
+        assert.equal(gNewRes.status, 200);
+        assert.equal(gNewRes.json.mode, 'COMPLETE_SIGNUP');
+        assert.ok(gNewRes.json.googleSignupToken);
+        assert.equal(bookings.findUserByGoogle({ googleSub: 'google-sub-1001' }), null);
+
+        // Token bị sửa chữ ký -> 401
+        const tamperedRes = await inject({
+            method: 'POST',
+            url: '/api/auth/google/complete',
+            ip: '10.0.14.50',
+            body: {
+                googleSignupToken: `${gNewRes.json.googleSignupToken}tamper`,
+                username: 'sv_google_new',
+                fullName: 'Nguyễn Văn Google',
+                password: 'Password123',
+                confirmPassword: 'Password123'
+            }
+        });
+        assert.equal(tamperedRes.status, 401);
+
+        // Hoàn tất đăng ký Google (cố tình gửi email giả trong body -> vẫn lấy email thật từ token)
+        const gCompleteRes = await inject({
+            method: 'POST',
+            url: '/api/auth/google/complete',
+            ip: '10.0.14.50',
+            body: {
+                googleSignupToken: gNewRes.json.googleSignupToken,
+                username: 'sv_google_new',
+                fullName: 'Nguyễn Văn Google',
+                email: 'gia_mao@yahoo.com',
+                phone: '0905556677',
+                unit: 'Lớp K49-KTPM',
+                password: 'Password123',
+                confirmPassword: 'Password123'
+            }
+        });
+        assert.equal(gCompleteRes.status, 201);
+        assert.equal(gCompleteRes.json.user.email, 'nguyenvan.google@gmail.com');
+        assert.equal(gCompleteRes.json.user.emailVerified, true);
+        assert.ok(gCompleteRes.cookie.startsWith('booking_session='));
+
+        // Replay lại cùng googleSignupToken -> 409 vì user/google_sub đã tồn tại
+        const gReplay = await inject({
+            method: 'POST',
+            url: '/api/auth/google/complete',
+            ip: '10.0.14.50',
+            body: {
+                googleSignupToken: gNewRes.json.googleSignupToken,
+                username: 'sv_google_new2',
+                fullName: 'Replay',
+                password: 'Password123',
+                confirmPassword: 'Password123'
+            }
+        });
+        assert.equal(gReplay.status, 409);
+
+        // Lần 2 đăng nhập bằng cùng Google account -> mode LOGIN
+        const gLoginAgain = await inject({ method: 'POST', url: '/api/auth/google', ip: '10.0.14.51', body: { credential: 'x.y.z' } });
+        assert.equal(gLoginAgain.status, 200);
+        assert.equal(gLoginAgain.json.mode, 'LOGIN');
+        assert.equal(gLoginAgain.json.user.username, 'sv_google_new');
+        assert.ok(gLoginAgain.cookie.startsWith('booking_session='));
+
+        // Tài khoản Google KHÁC (sub khác) nhưng trùng canonical_email -> 409
+        setTestDeps({
+            otpMailer: defaultMockMailer,
+            mxResolver: defaultMockMxResolver,
+            googleTokenVerifier: async () => ({
+                ok: true,
+                profile: {
+                    sub: 'google-sub-impostor',
+                    email: 'nguyenvangoogle+fake@gmail.com',
+                    canonicalEmail: 'nguyenvangoogle@gmail.com',
+                    fullName: 'Impostor'
+                }
+            })
+        });
+        const gImpostor = await inject({ method: 'POST', url: '/api/auth/google', ip: '10.0.14.52', body: { credential: 'x.y.z' } });
+        assert.equal(gImpostor.status, 409);
+
+        // Liên kết tự động an toàn cho tài khoản OTP cũ (sv_gmail_orig) chưa có google_sub
+        setTestDeps({
+            otpMailer: defaultMockMailer,
+            mxResolver: defaultMockMxResolver,
+            googleTokenVerifier: async () => ({
+                ok: true,
+                profile: {
+                    sub: 'google-sub-link-existing',
+                    email: 'nguoi.test@gmail.com',
+                    canonicalEmail: 'nguoitest@gmail.com',
+                    fullName: 'Gmail Gốc'
+                }
+            })
+        });
+        const gLinkExisting = await inject({ method: 'POST', url: '/api/auth/google', ip: '10.0.14.53', body: { credential: 'x.y.z' } });
+        assert.equal(gLinkExisting.status, 200);
+        assert.equal(gLinkExisting.json.mode, 'LOGIN');
+        assert.equal(gLinkExisting.json.user.username, 'sv_gmail_orig');
+    } finally {
+        if (prevAllowed === undefined) delete process.env.REGISTER_ALLOWED_DOMAINS;
+        else process.env.REGISTER_ALLOWED_DOMAINS = prevAllowed;
+        if (prevGoogleClient === undefined) delete process.env.GOOGLE_CLIENT_ID;
+        else process.env.GOOGLE_CLIENT_ID = prevGoogleClient;
+        resetTestDeps();
+        setTestDeps({ otpMailer: defaultMockMailer, mxResolver: defaultMockMxResolver });
+    }
 });

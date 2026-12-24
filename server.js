@@ -195,4 +195,9 @@ if (require.main === module) {
     });
 }
 
-module.exports = { app, isValidDate };
+module.exports = {
+    app,
+    isValidDate,
+    setTestDeps: registerBookingRoutes.setRuntimeDeps,
+    resetTestDeps: registerBookingRoutes.resetRuntimeDeps
+};

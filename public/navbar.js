@@ -93,10 +93,12 @@
             const badge = document.createElement('span');
             badge.className = 'nav-user-name';
             const displayName = user.fullName || user.username;
-            badge.textContent = isStaff && user.username && displayName !== user.username
+            badge.textContent = isStaff && user.username
+                ? `P. KHĐT-KT (${user.username})`
+                : displayName;
+            badge.title = isStaff && user.username && displayName !== user.username
                 ? `${displayName} (${user.username})`
                 : displayName;
-            badge.title = user.username;
 
             const logoutBtn = document.createElement('button');
             logoutBtn.type = 'button';

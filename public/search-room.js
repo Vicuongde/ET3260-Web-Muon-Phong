@@ -1,4 +1,6 @@
 const form = document.getElementById('room-search');
+const pageHeading = document.getElementById('search-page-heading') || document.querySelector('.search-content h1');
+const pageSubtitle = document.getElementById('search-page-subtitle') || document.querySelector('.search-demo-note');
 const dateInput = document.getElementById('date');
 const buildingSelect = document.getElementById('building');
 const floorSelect = document.getElementById('floor');
@@ -53,6 +55,7 @@ const qbCaptchaRefresh = document.getElementById('qb-captcha-refresh');
 const qbCaptchaId = document.getElementById('qb-captcha-id');
 const qbCaptchaCode = document.getElementById('qb-captcha-code');
 const qbWarning = document.getElementById('qb-warning');
+const qbUnverifiedBanner = document.getElementById('qb-unverified-banner');
 const qbError = document.getElementById('qb-error');
 const qbSubmit = document.getElementById('qb-submit');
 const qbCancel = document.getElementById('qb-cancel');
@@ -100,6 +103,37 @@ let cooldownRemaining = 0;
 
 const MSG_SINGLE_FAR_WARNING = 'Khung sau 1 tuần ưu tiên xếp cho đơn nhiều phòng/lịch thi; đơn lẻ sẽ được xét sau và có thể bị điều chuyển.';
 const MSG_MULTI_ROOM_MIN = 'Chế độ nhiều phòng yêu cầu chọn ít nhất 2 phòng khác nhau. Vui lòng chọn thêm phòng khác hoặc chuyển sang chế độ 1 phòng.';
+
+const TITLE_APPLICANT = 'Tra cứu phòng & Đăng ký - Hệ thống mượn phòng học';
+const H1_APPLICANT = 'Tra cứu phòng & Đăng ký';
+const SUBTITLE_APPLICANT = 'Chọn số lượng phòng cần mượn, chọn ngày và lọc theo Tòa, Tầng, Phòng, Sức chứa hoặc Ca sử dụng để tra cứu từng tiết.';
+const TITLE_STAFF = 'Tra cứu phòng - Hệ thống mượn phòng học';
+const H1_STAFF = 'Tra cứu phòng';
+const SUBTITLE_STAFF = 'Chọn ngày và lọc theo Tòa, Tầng, Phòng, Sức chứa hoặc Ca sử dụng để tra cứu từng tiết.';
+
+function readCachedRoleIsStaff() {
+    try {
+        const raw = sessionStorage.getItem('et3260_nav_session');
+        if (!raw) return false;
+        const cached = JSON.parse(raw);
+        return Boolean(cached && (cached.role === 'staff' || cached.role === 'QUAN_LY'));
+    } catch {
+        return false;
+    }
+}
+
+function applyRolePageHeader(isStaff) {
+    document.title = isStaff ? TITLE_STAFF : TITLE_APPLICANT;
+    if (pageHeading) pageHeading.textContent = isStaff ? H1_STAFF : H1_APPLICANT;
+    if (pageSubtitle) pageSubtitle.textContent = isStaff ? SUBTITLE_STAFF : SUBTITLE_APPLICANT;
+}
+
+// Áp dụng sớm từ cache sessionStorage để tránh nhấp nháy tiêu đề/mô tả khi Cán bộ mở trang.
+if (readCachedRoleIsStaff()) {
+    applyRolePageHeader(true);
+    if (bookingModePanel) bookingModePanel.hidden = true;
+    if (quickDateSection) quickDateSection.hidden = true;
+}
 
 const formatDateVN = iso => iso ? iso.split('-').reverse().join('/') : '';
 const formatShortDateVN = iso => {
@@ -1097,10 +1131,12 @@ for (const input of qbRequiredInputs) {
 
 function validateQuickBookingForm() {
     clearQuickValidationErrors();
+    const effectiveEmail = (currentUser?.email || qbEmail.value || '').trim();
+    qbEmail.value = effectiveEmail;
     const checks = [
         [qbFullName, !qbFullName.value.trim(), 'Vui lòng nhập họ tên liên hệ.'],
         [qbPhone, !qbPhone.value.trim(), 'Vui lòng nhập số điện thoại liên hệ.'],
-        [qbEmail, !qbEmail.value.trim() || !qbEmailPattern.test(qbEmail.value.trim()), 'Vui lòng nhập email liên hệ hợp lệ.'],
+        [qbEmail, !effectiveEmail || !qbEmailPattern.test(effectiveEmail), 'Email gắn với tài khoản không hợp lệ.'],
         [qbUnit, !qbUnit.value.trim(), 'Vui lòng nhập đơn vị hoặc lớp.'],
         [qbPurpose, !qbPurpose.value.trim(), 'Vui lòng nhập mục đích sử dụng phòng.'],
         [qbCaptchaCode, !qbCaptchaCode.value.trim(), 'Vui lòng nhập mã bảo vệ (5 ký tự trong ảnh).']
@@ -1252,12 +1288,23 @@ async function openBookingModal(items, modeOverride = null) {
     document.body.classList.add('modal-open');
     await loadQuickCaptcha();
 
-    // Kiểm tra trạng thái cooldown 60 giây mới nhất từ server
+    // Kiểm tra trạng thái emailVerified và cooldown 60 giây mới nhất từ server
+    if (qbUnverifiedBanner) {
+        qbUnverifiedBanner.textContent = '';
+        qbUnverifiedBanner.hidden = true;
+    }
     try {
         const sRes = await fetch('/api/session', { cache: 'no-store' });
         if (sRes.ok) {
             currentUser = await sRes.json();
-            if (currentUser?.cooldown_remaining_seconds > 0) {
+            qbEmail.value = currentUser?.email || '';
+            if (currentUser && currentUser.emailVerified === false) {
+                if (qbUnverifiedBanner) {
+                    qbUnverifiedBanner.textContent = 'Tài khoản của bạn chưa xác thực email. Vui lòng hoàn tất xác thực email trước khi đăng ký mượn phòng.';
+                    qbUnverifiedBanner.hidden = false;
+                }
+                qbSubmit.disabled = true;
+            } else if (currentUser?.cooldown_remaining_seconds > 0) {
                 startCooldownCountdown(currentUser.cooldown_remaining_seconds);
             }
         }
@@ -1330,7 +1377,7 @@ qbForm.addEventListener('submit', async event => {
             items: itemsPayload,
             fullName: qbFullName.value,
             phone: qbPhone.value,
-            email: qbEmail.value,
+            email: currentUser?.email || qbEmail.value,
             unit: qbUnit.value,
             purpose: qbPurpose.value,
             captchaId: qbCaptchaId.value,
@@ -1442,7 +1489,10 @@ async function initialize() {
         const [rooms, slots] = await Promise.all([catalogRes.json(), slotsRes.json()]);
         if (sessionRes.ok) {
             currentUser = await sessionRes.json();
+        } else {
+            currentUser = null;
         }
+        applyRolePageHeader(isStaffUser());
         if (policyRes.ok) {
             bookingPolicy = await policyRes.json();
             dateInput.value = bookingPolicy.singleNearDefaultDate || bookingPolicy.today || getTodayVN();
