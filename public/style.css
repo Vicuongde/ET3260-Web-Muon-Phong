@@ -9,10 +9,15 @@
     box-sizing: border-box;
 }
 
+html {
+    scroll-padding-top: calc(var(--navbar-height, 72px) + 12px);
+}
+
 body {
     font-family: "Segoe UI", Arial, sans-serif;
     background-color: #ffffff;
     color: #333333;
+    overflow-x: clip;
 }
 
 /* =================================
@@ -34,7 +39,11 @@ body {
     z-index: 1000;
 }
 .home-page {
-    padding-top: 80px;
+    padding-top: var(--navbar-height, 80px);
+}
+
+.nav-toggle {
+    display: none;
 }
 
 /* Cụm Logo thương hiệu SVG bên trái */
@@ -900,7 +909,7 @@ input.field-readonly[readonly] {
 
 .search-page {
     min-height: 100vh;
-    padding-top: 90px;
+    padding-top: var(--navbar-height, 90px);
     background-color: #f4f6f6;
 }
 
@@ -1231,6 +1240,8 @@ body.modal-open {
 .modal-card {
     width: 100%;
     max-width: 500px;
+    max-height: calc(100dvh - 32px);
+    overflow-y: auto;
     background: #FFFFFF;
     border-radius: 16px;
     padding: 28px 26px 24px;
@@ -2410,8 +2421,17 @@ body.has-selection-bar {
     flex-wrap: nowrap;
     gap: 8px;
     overflow-x: auto;
-    padding-bottom: 4px;
+    padding-bottom: 6px;
+    max-width: 100%;
     -webkit-overflow-scrolling: touch;
+}
+
+.quick-date-swipe-hint {
+    display: none;
+    margin-top: 4px;
+    font-size: 12px;
+    color: #64748b;
+    font-weight: 500;
 }
 
 .quick-date-pill {
@@ -2661,16 +2681,138 @@ body.has-selection-bar {
 
 @media (max-width: 768px) {
     .navbar {
+        position: sticky;
+        top: 0;
+        left: auto;
+        width: 100%;
         flex-wrap: wrap;
-        justify-content: center;
-        gap: 8px 10px;
-        padding: 8px 10px;
+        justify-content: space-between;
+        align-items: center;
+        gap: 0;
+        padding: 8px 12px;
+    }
+
+    .brand-logo {
+        flex: 1 1 auto;
+        min-width: 0;
+        gap: 8px;
+    }
+
+    .brand-text {
+        min-width: 0;
     }
 
     .brand-icon,
     .brand-logo-icon {
         width: 36px;
         height: 36px;
+    }
+
+    .nav-toggle {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 44px;
+        height: 44px;
+        flex: 0 0 44px;
+        margin-left: 8px;
+        border: 1px solid rgba(255, 255, 255, 0.45);
+        border-radius: 8px;
+        background: rgba(255, 255, 255, 0.08);
+        color: #ffffff;
+        cursor: pointer;
+        transition: background-color 0.2s, border-color 0.2s;
+    }
+
+    .nav-toggle:hover,
+    .nav-toggle:focus-visible {
+        background: rgba(255, 184, 0, 0.2);
+        border-color: #FFB800;
+        outline: none;
+    }
+
+    .navbar.nav-js-ready .menu {
+        display: none;
+        width: 100%;
+        flex-direction: column;
+        align-items: stretch;
+        justify-content: flex-start;
+        gap: 0;
+        margin-top: 8px;
+        padding-top: 8px;
+        border-top: 1px solid rgba(255, 255, 255, 0.22);
+    }
+
+    .navbar.nav-js-ready.is-open .menu {
+        display: flex;
+    }
+
+    .menu {
+        width: 100%;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 0;
+    }
+
+    .menu a {
+        min-height: 44px;
+        display: flex;
+        align-items: center;
+        padding: 10px 8px;
+        font-size: 15px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+    }
+
+    .menu a.is-active {
+        border-bottom-color: #FFB800;
+    }
+
+    .nav-user-group {
+        border-left: none;
+        padding: 10px 8px 4px;
+        width: 100%;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+    }
+
+    .nav-user-name {
+        white-space: normal;
+        text-align: left;
+        word-break: break-word;
+        font-size: 14px;
+    }
+
+    .nav-logout-btn {
+        min-height: 44px;
+        width: 100%;
+        text-align: center;
+        font-size: 14.5px;
+    }
+
+    .home-page,
+    .search-page {
+        padding-top: 0 !important;
+    }
+
+    .home-page .page-title {
+        padding: 18px 14px 12px;
+    }
+
+    .banner,
+    #banner2,
+    #banner3,
+    #banner4 {
+        height: 300px;
+    }
+
+    .quick-date-section {
+        max-width: 100%;
+        overflow: hidden;
+    }
+
+    .quick-date-swipe-hint {
+        display: block;
     }
 
     .room-card-grid {
@@ -2724,6 +2866,11 @@ body.has-selection-bar {
     }
 
     .floating-selection-bar {
+        left: 10px;
+        right: 10px;
+        transform: none;
+        width: auto;
+        max-width: none;
         flex-direction: column;
         align-items: stretch;
         bottom: 10px;
@@ -2748,13 +2895,17 @@ body.has-selection-bar {
 
     .brand-title,
     .brand-logo-title {
-        font-size: 13.5px;
+        font-size: 13px;
+        overflow: hidden;
+        text-overflow: ellipsis;
     }
 
     .brand-subtitle,
     .brand-logo-subtitle {
-        font-size: 9.5px;
-        letter-spacing: 0.03em;
+        font-size: 9px;
+        letter-spacing: 0.02em;
+        overflow: hidden;
+        text-overflow: ellipsis;
     }
 
     .logo {
@@ -2774,39 +2925,9 @@ body.has-selection-bar {
         font-size: 12px;
     }
 
-    .menu {
-        width: 100%;
-        flex-wrap: wrap;
-        justify-content: center;
-        gap: 6px 12px;
-    }
-
-    .menu a {
-        font-size: 14.5px;
-    }
-
-    .nav-user-group {
-        border-left: none;
-        padding-left: 0;
-        width: 100%;
-        flex-wrap: wrap;
-        justify-content: center;
-        padding-top: 4px;
-    }
-
-    .nav-user-name {
-        white-space: normal;
-        text-align: center;
-        word-break: break-word;
-    }
-
-    .home-page,
-    .search-page {
-        padding-top: 130px;
-    }
-
     .modal-card {
-        padding: 22px 18px 20px;
+        padding: 20px 16px 18px;
+        max-height: calc(100dvh - 24px);
     }
 
     .modal-actions {
@@ -2820,16 +2941,17 @@ body.has-selection-bar {
     .page-title h1,
     .search-content h1 {
         font-size: 24px;
+        line-height: 1.3;
     }
 
     .search-content {
-        padding: 20px 14px;
+        padding: 18px 14px 104px;
     }
 
     .search-box {
         grid-template-columns: 1fr;
         gap: 14px;
-        padding: 18px;
+        padding: 16px;
     }
 
     .booking-purpose {
@@ -2867,6 +2989,12 @@ body.has-selection-bar {
         gap: 12px;
     }
 
+    .room-table {
+        max-width: 100%;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+    }
+
     .room-table table {
         min-width: 600px;
     }
@@ -2879,5 +3007,35 @@ body.has-selection-bar {
 
     .footer-row span {
         font-size: 15px;
+    }
+}
+
+@media (max-width: 390px) {
+    .navbar {
+        padding: 8px 10px;
+    }
+
+    .brand-icon,
+    .brand-logo-icon {
+        width: 34px;
+        height: 34px;
+    }
+
+    .brand-title,
+    .brand-logo-title {
+        font-size: 12px;
+    }
+
+    .brand-subtitle,
+    .brand-logo-subtitle {
+        font-size: 8.5px;
+    }
+
+    .login-banner {
+        padding: 24px 16px;
+    }
+
+    .login-form-section {
+        padding: 28px 14px;
     }
 }
